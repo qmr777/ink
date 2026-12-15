@@ -75,6 +75,9 @@ target_include_directories(ink_storage_color
         "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/../..>"
 )
 
+# internal 包：brush 序列化内部实现（等价于 ink/storage/internal/BUILD.bazel）
+add_subdirectory(internal)
+
 # ------------------------------------------------------------------ mesh_format
 add_library(ink_storage_mesh_format STATIC
         mesh_format.cc
@@ -103,7 +106,6 @@ add_library(ink_storage_mesh STATIC
 )
 target_link_libraries(ink_storage_mesh
         PUBLIC
-        ink::geometry::internal::mesh_packing
         ink::geometry::mesh
         ink::geometry::mesh_format
         ink::geometry::mesh_packing_types
@@ -225,16 +227,14 @@ target_link_libraries(ink_storage_brush
         ink::brush::brush_family_internal_accessor
         ink::brush::brush_paint
         ink::brush::brush_tip
-        ink::brush::color_function
-        ink::brush::easing_function
         ink::geometry::angle
-        ink::geometry::point
         ink::geometry::vec
         ink::storage::color
+        ink::storage::internal::brush_behavior
+        ink::storage::internal::brush_paint
         ink::storage::proto::brush_cc_proto
         ink::storage::proto::brush_family_cc_proto
         ink::storage::proto::options_cc_proto
-        ink::storage::proto::stroke_input_batch_cc_proto
         ink::types::duration
         absl::algorithm_container
         absl::flat_hash_map
@@ -244,7 +244,6 @@ target_link_libraries(ink_storage_brush
         absl::status_macros
         absl::statusor
         absl::strings
-        absl::time
         absl::span
 )
 add_library(ink::storage::brush ALIAS ink_storage_brush)

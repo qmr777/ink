@@ -102,6 +102,7 @@ target_link_libraries(ink_strokes_internal_brush_tip_modeler_helpers
         ink_strokes_internal_easing_implementation
         ink_strokes_internal_noise_generator
         ink_strokes_internal_modeled_stroke_input
+        ink_strokes_internal_stroke_vertex
         ink::brush::brush_behavior
         ink::brush::brush_tip
         ink::geometry::angle
@@ -316,6 +317,7 @@ target_link_libraries(ink_strokes_internal_stroke_vertex
         ink::geometry::internal::lerp
         ink::types::small_array
         absl::algorithm_container
+        absl::core_headers
         absl::check
         absl::span
 )

@@ -107,7 +107,7 @@ target_link_libraries(ink_strokes_internal_brush_tip_extruder_directed_partial_o
     ink::geometry::segment
     ink::geometry::triangle
     ink::geometry::vec
-    ink::geometry::internal::legacy_segment_intersection
+    ink::geometry::internal::algorithms
     absl::check
 )
 add_library(ink::strokes::internal::brush_tip_extruder::directed_partial_outline

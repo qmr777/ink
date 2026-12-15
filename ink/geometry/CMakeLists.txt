@@ -179,7 +179,6 @@ target_link_libraries(ink_geometry_mesh_format
         ink::geometry::internal::mesh_constants
         ink::types::small_array
         absl::algorithm_container
-        absl::flat_hash_set
         absl::log
         absl::status
         absl::statusor
@@ -222,6 +221,7 @@ target_link_libraries(ink_geometry_mutable_mesh
         ink::geometry::rect
         ink::geometry::triangle
         ink::geometry::vec
+        ink::geometry::internal::mesh_constants
         ink::geometry::internal::mesh_packing
         ink::types::small_array
         ink::types::internal::float
@@ -303,8 +303,11 @@ target_link_libraries(ink_geometry_partitioned_mesh
 add_library(ink::geometry::partitioned_mesh ALIAS ink_geometry_partitioned_mesh)
 
 ## convex_hull
-add_library(ink_geometry_convex_hull INTERFACE)
-target_link_libraries(ink_geometry_convex_hull INTERFACE
+add_library(ink_geometry_convex_hull STATIC
+        convex_hull.cc convex_hull.h
+)
+target_link_libraries(ink_geometry_convex_hull
+        PUBLIC
         ink::geometry::point
         ink::geometry::internal::convex_hull_helper
         ink::geometry::internal::point_tessellation_helper

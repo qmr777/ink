@@ -8,6 +8,7 @@ add_library(
 #        input_model_impl.h
 )
 target_link_libraries(ink_stroke_internal_input_model_impl INTERFACE
+        ink::brush::brush_family
         ink::strokes::input::stroke_input_batch
         ink::strokes::internal::modeled_stroke_input
 )
@@ -20,13 +21,13 @@ add_library(
 )
 target_link_libraries(ink_stroke_internal_passthrough_input_modeler PUBLIC
         ink::strokes::internal::input_model_impl
+        ink::brush::brush_family
         ink::geometry::distance
         ink::geometry::vec
         ink::strokes::input::stroke_input
         ink::strokes::input::stroke_input_batch
         ink::strokes::internal::modeled_stroke_input
         ink::types::duration
-        absl::span
 )
 add_library(ink::strokes::internal::passthrough_input_modeler ALIAS ink_stroke_internal_passthrough_input_modeler)
 
@@ -37,6 +38,7 @@ add_library(
 )
 target_link_libraries(ink_stroke_internal_sliding_window_input_modeler PUBLIC
         ink::strokes::internal::input_model_impl
+        ink::brush::brush_family
         ink::geometry::angle
         ink::geometry::distance
         ink::geometry::point
@@ -44,10 +46,9 @@ target_link_libraries(ink_stroke_internal_sliding_window_input_modeler PUBLIC
         ink::geometry::internal::lerp
         ink::strokes::input::stroke_input
         ink::strokes::input::stroke_input_batch
+        ink::strokes::input::internal::stroke_input_validation_helpers
         ink::strokes::internal::modeled_stroke_input
         ink::types::duration
-        absl::span
-        absl::status
         absl::check
 )
 add_library(ink::strokes::internal::sliding_window_input_modeler ALIAS ink_stroke_internal_sliding_window_input_modeler)

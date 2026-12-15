@@ -34,6 +34,7 @@ target_link_libraries(ink_brush_version INTERFACE
         absl::strings
 )
 target_include_directories(ink_brush_version INTERFACE "${CMAKE_CURRENT_SOURCE_DIR}/../..")
+add_library(ink::brush::version ALIAS ink_brush_version)
 
 # easing_function
 add_library(ink_easing_function STATIC

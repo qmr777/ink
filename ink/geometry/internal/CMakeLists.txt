@@ -90,12 +90,23 @@ target_link_libraries(ink_geometry_internal_point_tessellation_helper INTERFACE
 )
 add_library(ink::geometry::internal::point_tessellation_helper ALIAS ink_geometry_internal_point_tessellation_helper)
 
+## predicates
+add_library(ink_geometry_internal_predicates STATIC
+  predicates.cc predicates.h
+)
+target_link_libraries(ink_geometry_internal_predicates
+  PUBLIC
+    ink::geometry::point
+    absl::nullability
+)
+add_library(ink::geometry::internal::predicates ALIAS ink_geometry_internal_predicates)
+
 ## convex_hull_helper
 add_library(ink_geometry_internal_convex_hull_helper INTERFACE)
 target_link_libraries(ink_geometry_internal_convex_hull_helper INTERFACE
   ink::geometry::point
-  ink::geometry::triangle
-  ink::geometry::vec
+  ink::geometry::internal::predicates
+  absl::algorithm_container
   absl::span
 )
 add_library(ink::geometry::internal::convex_hull_helper ALIAS ink_geometry_internal_convex_hull_helper)
@@ -187,7 +198,6 @@ target_link_libraries(ink_geometry_internal_mesh_packing
     absl::algorithm_container
 
     absl::flat_hash_map
-    absl::flat_hash_set
     absl::inlined_vector
     absl::check
     absl::log
@@ -228,6 +238,7 @@ add_library(ink_geometry_internal_outline_processing STATIC
 target_link_libraries(ink_geometry_internal_outline_processing
   PUBLIC
     ink::geometry::internal::intersects_internal
+    ink::geometry::internal::predicates
     ink::geometry::envelope
     ink::geometry::point
     ink::geometry::rect
@@ -247,6 +258,7 @@ add_library(ink_geometry_internal_outline_triangulation STATIC
 target_link_libraries(ink_geometry_internal_outline_triangulation
   PUBLIC
     ink::geometry::internal::outline_processing
+    ink::geometry::internal::predicates
     ink::geometry::point
     absl::algorithm_container
     absl::inlined_vector

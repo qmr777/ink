@@ -154,6 +154,7 @@ target_link_libraries(ink INTERFACE
         ink::geometry::internal::generic_tessellator
         ink::geometry::internal::polyline_processing
         ink::geometry::internal::outline_triangulation
+        ink::geometry::internal::predicates
 
         ink::strokes::in_progress_stroke
         ink::strokes::stroke
@@ -174,24 +175,31 @@ target_link_libraries(ink INTERFACE
         ink::strokes::input::stroke_input_batch
         ink::strokes::input::internal::stroke_input_validation_helpers
 
-        ink::storage::numeric_run
-        ink::storage::color
-        ink::storage::mesh_format
-        ink::storage::mesh
-        ink::storage::mesh_vertices
-        ink::storage::partitioned_mesh
-        ink::storage::input_batch
+        # 第三方库只使用 stroke_input_batch / coded_numeric_run 两个 proto，
+        # 其余 storage 导出注释掉（目标仍在 storage 子目录中构建，只是不对外链接）。
+#        ink::storage::numeric_run
+#        ink::storage::color
+#        ink::storage::mesh_format
+#        ink::storage::mesh
+#        ink::storage::mesh_vertices
+#        ink::storage::partitioned_mesh
+#        ink::storage::input_batch
         ink::storage::stroke_input_batch
-        ink::storage::brush
+#        ink::storage::brush
+#
+#        ink::storage::internal::brush_behavior
+#        ink::storage::internal::brush_paint
+#        ink::storage::internal::color_function
+#        ink::storage::internal::easing_function
 
-        ink::storage::proto::options_cc_proto
-        ink::storage::proto::color_cc_proto
-        ink::storage::proto::coded_numeric_run_cc_proto
-        ink::storage::proto::brush_family_cc_proto
-        ink::storage::proto::brush_cc_proto
-        ink::storage::proto::stroke_input_batch_cc_proto
-        ink::storage::proto::incremental_stroke_inputs_cc_proto
-        ink::storage::proto::mesh_cc_proto
+#        ink::storage::proto::coded_numeric_run_cc_proto
+#        ink::storage::proto::stroke_input_batch_cc_proto
+#        ink::storage::proto::options_cc_proto
+#        ink::storage::proto::color_cc_proto
+#        ink::storage::proto::brush_family_cc_proto
+#        ink::storage::proto::brush_cc_proto
+#        ink::storage::proto::incremental_stroke_inputs_cc_proto
+#        ink::storage::proto::mesh_cc_proto
 
         # absl
         absl::check
