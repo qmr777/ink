@@ -42,6 +42,17 @@ filegroup(
     visibility = ["//ink:__subpackages__"],
 )
 
+filegroup(
+    name = "geometry_types_native_header",
+    srcs = ["geometry_types_native.h"],
+    visibility = ["//ink:__subpackages__"],
+)
+
+cc_library(
+    name = "geometry_types_native",
+    hdrs = ["geometry_types_native.h"],
+)
+
 cc_library(
     name = "cinterop",
     tags = ["keep_dep"],
@@ -50,6 +61,7 @@ cc_library(
         ":affine_transform_native",
         ":angle_native",
         ":box_native",
+        ":geometry_types_native",
         ":intersection_native",
         ":mesh_format_native",
         ":mesh_native",
@@ -57,6 +69,20 @@ cc_library(
         ":partitioned_mesh_native",
         ":triangle_native",
         ":vec_native",
+    ],
+)
+
+cc_library(
+    name = "embind",
+    tags = [
+        "keep_dep",
+        "manual",
+        "notap",
+        "requires_wasm_config",
+    ],
+    visibility = ["//ink:__subpackages__"],
+    deps = [
+        ":angle_native_embind",
     ],
 )
 
@@ -86,6 +112,21 @@ cc_library(
 )
 
 cc_library(
+    name = "angle_native_embind",
+    srcs = ["angle_native_embind.cc"],
+    tags = [
+        "keep_dep",
+        "manual",
+        "notap",
+        "requires_wasm_config",
+    ],
+    deps = [
+        ":angle_native",
+    ],
+    alwayslink = 1,
+)
+
+cc_library(
     name = "intersection_jni",
     srcs = ["intersection_jni.cc"],
     tags = ["keep_dep"],
@@ -106,15 +147,16 @@ cc_library(
     srcs = ["intersection_native.cc"],
     hdrs = ["intersection_native.h"],
     deps = [
-        ":partitioned_mesh_native_helper",
         "//ink/geometry:affine_transform",
         "//ink/geometry:angle",
         "//ink/geometry:intersects",
+        "//ink/geometry:partitioned_mesh",
         "//ink/geometry:point",
         "//ink/geometry:quad",
         "//ink/geometry:rect",
         "//ink/geometry:segment",
         "//ink/geometry:triangle",
+        "//ink/jni/internal:native_object_helper",
     ],
     alwayslink = 1,
 )
@@ -125,8 +167,8 @@ cc_library(
     tags = ["keep_dep"],
     deps = [
         ":box_jni_helper",
+        ":geometry_types_native",
         ":partitioned_mesh_native",
-        ":partitioned_mesh_native_helper",
         ":vec_jni_helper",
         "//ink/jni/internal:jni_defines",
     ] + select({
@@ -143,8 +185,7 @@ cc_library(
     srcs = ["partitioned_mesh_native.cc"],
     hdrs = ["partitioned_mesh_native.h"],
     deps = [
-        ":mesh_format_native_helper",
-        ":partitioned_mesh_native_helper",
+        ":geometry_types_native",
         "//ink/geometry:affine_transform",
         "//ink/geometry:angle",
         "//ink/geometry:mesh",
@@ -155,6 +196,7 @@ cc_library(
         "//ink/geometry:quad",
         "//ink/geometry:rect",
         "//ink/geometry:triangle",
+        "//ink/jni/internal:native_object_helper",
         "@abseil-cpp//absl/log:absl_check",
         "@abseil-cpp//absl/status:statusor",
         "@abseil-cpp//absl/types:span",
@@ -168,15 +210,12 @@ cc_library(
     tags = ["keep_dep"],
     deps = [
         ":box_jni_helper",
-        ":mesh_format_native_helper",
         ":mesh_native",
-        ":mesh_native_helper",
         ":vec_jni_helper",
         "//ink/geometry:mesh",
-        "//ink/geometry:point",
-        "//ink/geometry:rect",
         "//ink/jni/internal:jni_buffer_util",
         "//ink/jni/internal:jni_defines",
+        "//ink/jni/internal:native_object_helper",
         "@abseil-cpp//absl/base:nullability",
         "@abseil-cpp//absl/log:absl_check",
         "@abseil-cpp//absl/types:span",
@@ -194,31 +233,17 @@ cc_library(
     srcs = ["mesh_native.cc"],
     hdrs = ["mesh_native.h"],
     deps = [
-        ":mesh_format_native_helper",
-        ":mesh_native_helper",
+        ":geometry_types_native",
         "//ink/geometry:mesh",
         "//ink/geometry:mesh_format",
         "//ink/geometry:mesh_packing_types",
         "//ink/geometry:point",
         "//ink/geometry:rect",
+        "//ink/jni/internal:native_object_helper",
         "@abseil-cpp//absl/log:absl_check",
         "@abseil-cpp//absl/types:span",
     ],
     alwayslink = 1,
-)
-
-cc_library(
-    name = "mesh_native_helper",
-    hdrs = ["mesh_native_helper.h"],
-    deps = [
-        "//ink/geometry:mesh",
-        "@abseil-cpp//absl/log:absl_check",
-    ] + select({
-        "@platforms//os:android": [],
-        "//conditions:default": [
-            "@rules_jni//jni",
-        ],
-    }),
 )
 
 cc_library(
@@ -242,19 +267,10 @@ cc_library(
     srcs = ["mesh_format_native.cc"],
     hdrs = ["mesh_format_native.h"],
     deps = [
-        ":mesh_format_native_helper",
         "//ink/geometry:mesh_format",
+        "//ink/jni/internal:native_object_helper",
     ],
     alwayslink = 1,
-)
-
-cc_library(
-    name = "mesh_format_native_helper",
-    hdrs = ["mesh_format_native_helper.h"],
-    deps = [
-        "//ink/geometry:mesh_format",
-        "@abseil-cpp//absl/log:absl_check",
-    ],
 )
 
 cc_library(
@@ -265,9 +281,7 @@ cc_library(
     deps = [
         "//ink/geometry:envelope",
         "//ink/geometry:rect",
-        "//ink/jni/internal:jni_defines",
         "//ink/jni/internal:jni_jvm_interface",
-        "@abseil-cpp//absl/log:absl_check",
     ] + select({
         "@platforms//os:android": [],
         "//conditions:default": [
@@ -282,8 +296,8 @@ cc_library(
     tags = ["keep_dep"],
     deps = [
         ":box_native",
+        ":geometry_types_native",
         ":vec_jni_helper",
-        "//ink/geometry:point",
         "//ink/jni/internal:jni_defines",
     ] + select({
         "@platforms//os:android": [],
@@ -299,6 +313,7 @@ cc_library(
     srcs = ["box_native.cc"],
     hdrs = ["box_native.h"],
     deps = [
+        ":geometry_types_native",
         "//ink/geometry:point",
         "//ink/geometry:rect",
     ],
@@ -311,15 +326,9 @@ cc_library(
     # Temporarily limited visibility while new APIs are being developed.
     visibility = ["//visibility:private"],
     deps = [
-        ":mesh_native",
-        ":parallelogram_native",
-        ":partitioned_mesh_native",
+        ":geometry_types_native",
         ":vec_jni_helper",
-        "//ink/geometry:rect",
-        "//ink/jni/internal:jni_defines",
         "//ink/jni/internal:jni_jvm_interface",
-        "@abseil-cpp//absl/log",
-        "@abseil-cpp//absl/log:absl_check",
     ] + select({
         "@platforms//os:android": [],
         "//conditions:default": [
@@ -335,8 +344,6 @@ cc_library(
     deps = [
         ":affine_transform_native",
         ":parallelogram_jni_helper",
-        "//ink/geometry:angle",
-        "//ink/geometry:quad",
         "//ink/jni/internal:jni_defines",
     ] + select({
         "@platforms//os:android": [],
@@ -352,6 +359,7 @@ cc_library(
     srcs = ["affine_transform_native.cc"],
     hdrs = ["affine_transform_native.h"],
     deps = [
+        ":geometry_types_native",
         "//ink/geometry:affine_transform",
         "//ink/geometry:angle",
         "//ink/geometry:quad",
@@ -367,12 +375,8 @@ cc_library(
         ":box_jni_helper",
         ":parallelogram_native",
         ":vec_jni_helper",
-        "//ink/geometry:point",
-        "//ink/geometry:rect",
-        "//ink/geometry:vec",
         "//ink/jni/internal:jni_defines",
         "//ink/jni/internal:jni_jvm_interface",
-        "@abseil-cpp//absl/log",
     ] + select({
         "@platforms//os:android": [],
         "//conditions:default": [
@@ -387,6 +391,7 @@ cc_library(
     srcs = ["parallelogram_native.cc"],
     hdrs = ["parallelogram_native.h"],
     deps = [
+        ":geometry_types_native",
         "//ink/geometry:angle",
         "//ink/geometry:envelope",
         "//ink/geometry:point",
@@ -402,13 +407,8 @@ cc_library(
     hdrs = ["parallelogram_jni_helper.h"],
     deps = [
         ":affine_transform_native",
-        ":parallelogram_native",
         ":vec_jni_helper",
-        "//ink/geometry:point",
-        "//ink/geometry:quad",
-        "//ink/jni/internal:jni_defines",
         "//ink/jni/internal:jni_jvm_interface",
-        "@abseil-cpp//absl/log:absl_check",
     ] + select({
         "@platforms//os:android": [],
         "//conditions:default": [
@@ -423,12 +423,10 @@ cc_library(
     srcs = ["vec_jni.cc"],
     tags = ["keep_dep"],
     deps = [
+        ":geometry_types_native",
         ":vec_jni_helper",
         ":vec_native",
-        "//ink/geometry:point",
-        "//ink/geometry:vec",
         "//ink/jni/internal:jni_defines",
-        "@abseil-cpp//absl/log:absl_check",
     ] + select({
         "@platforms//os:android": [],
         "//conditions:default": [
@@ -443,6 +441,7 @@ cc_library(
     srcs = ["vec_native.cc"],
     hdrs = ["vec_native.h"],
     deps = [
+        ":geometry_types_native",
         "//ink/geometry:angle",
         "//ink/geometry:vec",
     ],
@@ -454,17 +453,8 @@ cc_library(
     hdrs = ["vec_jni_helper.h"],
     visibility = ["//ink:__subpackages__"],
     deps = [
-        ":affine_transform_native",
-        ":box_native",
-        ":mesh_native",
-        ":parallelogram_native",
-        ":partitioned_mesh_native",
-        ":vec_native",
-        "//ink/geometry:point",
-        "//ink/geometry:vec",
+        ":geometry_types_native",
         "//ink/jni/internal:jni_jvm_interface",
-        "//ink/strokes/internal/jni:in_progress_stroke_native",
-        "@abseil-cpp//absl/log:absl_check",
     ] + select({
         "@platforms//os:android": [],
         "//conditions:default": [
@@ -496,14 +486,5 @@ cc_library(
     deps = [
         "//ink/geometry:point",
         "//ink/geometry:triangle",
-    ],
-)
-
-cc_library(
-    name = "partitioned_mesh_native_helper",
-    hdrs = ["partitioned_mesh_native_helper.h"],
-    deps = [
-        "//ink/geometry:partitioned_mesh",
-        "@abseil-cpp//absl/log:absl_check",
     ],
 )

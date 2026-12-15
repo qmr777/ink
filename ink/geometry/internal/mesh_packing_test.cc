@@ -24,6 +24,7 @@
 
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
+#include "fuzztest/fuzztest.h"
 #include "absl/container/flat_hash_map.h"
 #include "absl/container/inlined_vector.h"
 #include "absl/log/absl_check.h"
@@ -1977,6 +1978,116 @@ TEST(MeshPackingTest, ComputeCodingParamsRangeIsLargerThanFloatMax) {
                HasSubstr("exceeds float precision")));
 }
 
+TEST(MeshPackingTest, ComputeCodingParamsHandlesTinyRangeUnderflowingScale) {
+  const MeshAttributeBounds bounds = {.minimum = {0.f, 0.f},
+                                      .maximum = {1e-43f, 8.5e-42f}};
+  absl::StatusOr<MeshAttributeCodingParams> coding_params =
+      ComputeCodingParams(AttrType::kFloat2PackedInOneFloat, bounds);
+  ASSERT_THAT(coding_params, IsOk());
+  EXPECT_TRUE(
+      IsValidCodingParams(AttrType::kFloat2PackedInOneFloat, *coding_params));
+  for (int i = 0; i < 2; ++i) {
+    EXPECT_GE(coding_params->components[i].scale,
+              std::numeric_limits<float>::min());
+    EXPECT_LE(PackSingleFloat(coding_params->components[i], bounds.maximum[i]),
+              kMax12Bit);
+  }
+
+  // Packing both endpoints must satisfy representability invariants.
+  (void)PackAttributeAndGetAsFloatArray(AttrType::kFloat2PackedInOneFloat,
+                                        *coding_params, bounds.minimum);
+  (void)PackAttributeAndGetAsFloatArray(AttrType::kFloat2PackedInOneFloat,
+                                        *coding_params, bounds.maximum);
+}
+
+TEST(MeshPackingTest, ComputeCodingParamsForBitSizes24BitStaysInRange) {
+  const float kRanges[] = {
+      std::numeric_limits<float>::denorm_min(),
+      1e-43f,
+      1e-40f,
+      std::numeric_limits<float>::min(),
+      3.4089337e-38f,
+      1.f,
+      std::nextafter(1.f, 2.f),
+      std::numeric_limits<float>::max(),
+  };
+  for (float range : kRanges) {
+    absl::StatusOr<MeshAttributeCodingParams> coding_params =
+        ComputeCodingParamsForBitSizes({24},
+                                       {.minimum = {0.f}, .maximum = {range}});
+    ASSERT_THAT(coding_params, IsOk()) << "range=" << range;
+    const auto& component = coding_params->components[0];
+    EXPECT_TRUE(std::isfinite(component.scale)) << "range=" << range;
+    EXPECT_GE(component.scale, std::numeric_limits<float>::min())
+        << "range=" << range;
+    EXPECT_LE(PackSingleFloat(component, range), kMax24Bit)
+        << "range=" << range;
+  }
+}
+
+TEST(MeshPackingTest, ComputeCodingScaleHandlesZeroAndTinyRanges) {
+  EXPECT_EQ(ComputeCodingScale(0.f, kMax12Bit), 1.f);
+  EXPECT_EQ(
+      ComputeCodingScale(std::numeric_limits<float>::denorm_min(), kMax12Bit),
+      std::numeric_limits<float>::min());
+  EXPECT_EQ(ComputeCodingScale(1e-43f, kMax24Bit),
+            std::numeric_limits<float>::min());
+}
+
+TEST(MeshPackingTest, ComputeCodingScaleAdjustsForRoundingOverflow) {
+  // For 23-bit packing (max_value = 8388607), naive `range / max_value` rounds
+  // down so that `std::round(range / scale) == 8388608 > max_value`.
+  constexpr uint32_t kMax23Bit = MaxValueForBits(23);
+  constexpr float kRoundingOverflowRange = 1.333343505859375f;
+  const float naive_scale = kRoundingOverflowRange / kMax23Bit;
+  ASSERT_GT(std::round(kRoundingOverflowRange / naive_scale), kMax23Bit);
+
+  const float scale_23 = ComputeCodingScale(kRoundingOverflowRange, kMax23Bit);
+  EXPECT_GT(scale_23, naive_scale);
+  EXPECT_LE(PackSingleFloat({.offset = 0.f, .scale = scale_23},
+                            kRoundingOverflowRange),
+            kMax23Bit);
+
+  // For >24-bit max values (where `static_cast<float>(max_value)` rounds up
+  // above `max_value`), the scale must still keep `PackSingleFloat` in bounds.
+  constexpr uint32_t kMax25Bit = MaxValueForBits(25);
+  const float scale_25 = ComputeCodingScale(1.f, kMax25Bit);
+  EXPECT_LE(PackSingleFloat({.offset = 0.f, .scale = scale_25}, 1.f),
+            kMax25Bit);
+
+  constexpr uint32_t kMax32Bit = MaxValueForBits(32);
+  const float scale_32 = ComputeCodingScale(1.f, kMax32Bit);
+  EXPECT_LE(PackSingleFloat({.offset = 0.f, .scale = scale_32}, 1.f),
+            kMax32Bit);
+
+  // Requires two `std::nextafter` adjustments when `static_cast<float>(max)`
+  // rounds up and the float division rounds down.
+  constexpr uint32_t kTwoStepMax = 2918292356u;
+  constexpr float kTwoStepRange = 8.347053660614386e32f;
+  const float scale_two_step = ComputeCodingScale(kTwoStepRange, kTwoStepMax);
+  EXPECT_LE(
+      PackSingleFloat({.offset = 0.f, .scale = scale_two_step}, kTwoStepRange),
+      kTwoStepMax);
+}
+
+void ComputeCodingScaleProducesNormalScaleWithinMaxValue(float range,
+                                                         uint32_t max_value) {
+  const float scale = ComputeCodingScale(range, max_value);
+  EXPECT_TRUE(std::isfinite(scale));
+  EXPECT_GE(scale, std::numeric_limits<float>::min());
+  if (range == 0.f) {
+    EXPECT_EQ(scale, 1.f);
+  }
+  const float quantized = std::round(range / scale);
+  EXPECT_GE(quantized, 0.f);
+  EXPECT_LE(static_cast<double>(quantized), static_cast<double>(max_value));
+  EXPECT_LE(PackSingleFloat({.offset = 0.f, .scale = scale}, range), max_value);
+}
+FUZZ_TEST(MeshPackingTest, ComputeCodingScaleProducesNormalScaleWithinMaxValue)
+    .WithDomains(
+        fuzztest::InRange<float>(0.f, std::numeric_limits<float>::max()),
+        fuzztest::InRange<uint32_t>(1u, std::numeric_limits<uint32_t>::max()));
+
 TEST(MeshPackingTest, ComputeCodingParamsArray) {
   absl::StatusOr<MeshFormat> format = MeshFormat::Create(
       {{AttrType::kFloat1Unpacked, AttrId::kCustom0},
@@ -2182,6 +2293,18 @@ TEST(MeshPackingTest,
                                       {.offset = -1, .scale = .1}}}}),
       StatusIs(absl::StatusCode::kInvalidArgument,
                HasSubstr("cannot represent all values of that attribute")));
+  EXPECT_THAT(
+      ComputeCodingParamsArray(
+          *format,
+          {{.minimum = {-3}, .maximum = {500}},
+           {.minimum = {kNaN, 5}, .maximum = {100, 10}},
+           {.minimum = {-1, 0, 0.5, 0.25}, .maximum = {2, 1, 0.75, 0.8}}},
+          {std::nullopt,
+           MeshAttributeCodingParams{
+               {{.offset = -200, .scale = .1}, {.offset = 0, .scale = .01}}},
+           std::nullopt}),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               HasSubstr("cannot represent all values of that attribute")));
 }
 
 TEST(MeshPackingTest, ComputeCodingParamsArrayPercolatesErrors) {
@@ -2363,6 +2486,58 @@ TEST(MeshPackingTest,
                                             0})));     // color
 }
 
+TEST(MeshPackingTest,
+     CopyAndPackPartitionVerticesCustomFormatWithOmittedAttributes) {
+  absl::StatusOr<MeshFormat> format = MeshFormat::Create(
+      {{AttrType::kFloat1Unpacked, AttrId::kCustom0},
+       {AttrType::kFloat2PackedInOneFloat, AttrId::kPosition},
+       {AttrType::kFloat4PackedInOneFloat, AttrId::kColorShiftHcl}},
+      MeshFormat::IndexFormat::k16BitUnpacked16BitPacked);
+  ASSERT_THAT(format, IsOk());
+  std::vector<std::byte> bytes =
+      AsByteVector<float>({30,                 // custom
+                           0,   10,            // position
+                           0,   0.5,  1, 1,    // color
+                           -10,                // custom
+                           50,  100,           // position
+                           0.5, 1,    0, 1,    // color
+                           60,                 // custom
+                           -50, -50,           // position
+                           1,   0,    0, 1,    // color
+                           -20,                // custom
+                           200, -200,          // position
+                           0,   0,    0, 0});  // color
+
+  CodingParamsArray unpacking_params_array(2);
+  {
+    absl::StatusOr<MeshAttributeCodingParams> unpacking_params =
+        ComputeCodingParams(AttrType::kFloat2PackedInOneFloat,
+                            {.minimum = {-50, -200}, .maximum = {200, 100}});
+    ASSERT_THAT(unpacking_params, IsOk());
+    unpacking_params_array[0] = *unpacking_params;
+  }
+  {
+    absl::StatusOr<MeshAttributeCodingParams> unpacking_params =
+        ComputeCodingParams(AttrType::kFloat4PackedInOneFloat,
+                            {.minimum = {0, 0, 0, 0}, .maximum = {1, 1, 1, 1}});
+    ASSERT_THAT(unpacking_params, IsOk());
+    unpacking_params_array[1] = *unpacking_params;
+  }
+
+  absl::flat_hash_map<uint32_t, Point> corrected_positions = {{0, {100, 20}},
+                                                              {3, {-10, 45}}};
+
+  EXPECT_THAT(CopyAndPackPartitionVertices(
+                  bytes, {0, 1, 3}, *format, {AttrId::kCustom0},
+                  unpacking_params_array, corrected_positions),
+              ElementsAreArray(AsByteVector<float>({10066875,  // position
+                                                    131071,    // color
+                                                    6713343,   // position
+                                                    8384575,   // color
+                                                    2686224,   // position
+                                                    0})));     // color
+}
+
 TEST(MeshPackingDeathTest, WriteTriangleIndicesWrongNumberOfIndices) {
 // There is no EXPECT_DEBUG_DEATH_IF_SUPPORTED, so we only run these when
 // compiled in debug mode.
@@ -2509,6 +2684,13 @@ TEST(MeshPackingDeathTest,
 #endif
 }
 
+TEST(MeshPackingTestDeathTest, ComputeCodingScaleInvalidArguments) {
+  EXPECT_DEATH_IF_SUPPORTED(ComputeCodingScale(-1.f, kMax12Bit), "");
+  EXPECT_DEATH_IF_SUPPORTED(ComputeCodingScale(kInf, kMax12Bit), "");
+  EXPECT_DEATH_IF_SUPPORTED(ComputeCodingScale(kNaN, kMax12Bit), "");
+  EXPECT_DEATH_IF_SUPPORTED(ComputeCodingScale(1.f, 0u), "");
+}
+
 TEST(MeshPackingTestDeathTest, ComputeCodingParamsMinOrMaxIsWrongSize) {
   EXPECT_DEATH_IF_SUPPORTED(
       ComputeCodingParams(AttrType::kFloat2PackedInOneFloat,
@@ -2613,6 +2795,19 @@ TEST(MeshPackingDeathTest,
       CopyAndPackPartitionVertices(bytes, {0, 1, 3}, format, {},
                                    unpacking_params_array, {}),
       "Wrong number of packing params");
+}
+
+TEST(MeshPackingDeathTest, CopyAndPackPartitionVerticesAllAttributesOmitted) {
+  MeshFormat format;
+  std::vector<std::byte> bytes = AsByteVector<float>({0, 1,  //
+                                                      2, 3,  //
+                                                      4, 5,  //
+                                                      6, 7});
+  CodingParamsArray unpacking_params_array(0);
+  EXPECT_DEATH_IF_SUPPORTED(CopyAndPackPartitionVertices(
+                                bytes, {0, 1, 3}, format, {AttrId::kPosition},
+                                unpacking_params_array, {}),
+                            "");
 }
 
 TEST(MeshPackingDeathTest,

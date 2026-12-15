@@ -258,11 +258,19 @@ TEST(StrokeVertexTest, CanPackValidAnimationOffsets) {
   const MeshAttributeCodingParams::ComponentCodingParams& component_params =
       attribute_params.components[0];
 
-  // Verify that any animation offset in the range [0, 1) is packable.
-  EXPECT_EQ(mesh_internal::PackSingleFloat(component_params, 0.f), 0);
-  EXPECT_LE(mesh_internal::PackSingleFloat(component_params,
+  // Verify that every quantized step in [0, kPaintAnimationOffsetSteps] packs
+  // back to its exact integer value.
+  for (int step = 0; step <= StrokeVertex::kPaintAnimationOffsetSteps; ++step) {
+    float offset =
+        static_cast<float>(step) / StrokeVertex::kPaintAnimationOffsetSteps;
+    EXPECT_EQ(mesh_internal::PackSingleFloat(component_params, offset), step);
+  }
+  // Verify that unquantized values just below 1.0 remain packable in an
+  // unsigned byte.
+  EXPECT_EQ(mesh_internal::PackSingleFloat(component_params,
                                            std::nextafter(1.f, 0.f)),
-            255);
+            StrokeVertex::kPaintAnimationOffsetSteps);
+  EXPECT_LE(StrokeVertex::kPaintAnimationOffsetSteps, 255);
 }
 
 TEST(StrokeVertexTest, MemoryLayoutMatchesUnpackedFullMeshFormat) {
@@ -643,17 +651,16 @@ TEST(StrokeVertexTest, GetFromMesh) {
 
   StrokeVertex expected = {
       .position = {1, 2},
-      .non_position_attributes =
-          {
-              .opacity_shift = 0.25,
-              .hcl_shift = {0.25, 0.5, 0.75},
-              .side_derivative = {3, 4},
-              .side_label = StrokeVertex::kExteriorLeftLabel,
-              .forward_derivative = {6, 7},
-              .forward_label = StrokeVertex::kExteriorBackLabel,
-              .surface_uv = {0.8, 0.9},
-              .paint_animation_offset = 0.25,
-          },
+      .non_position_attributes = {
+          .opacity_shift = 0.25,
+          .hcl_shift = {0.25, 0.5, 0.75},
+          .side_derivative = {3, 4},
+          .side_label = StrokeVertex::kExteriorLeftLabel,
+          .forward_derivative = {6, 7},
+          .forward_label = StrokeVertex::kExteriorBackLabel,
+          .surface_uv = {0.8, 0.9},
+          .paint_animation_offset = 0.25,
+      },
   };
 
   uint32_t index = 2;
@@ -783,17 +790,16 @@ TEST(StrokeVertexTest, AppendToMesh) {
 
   StrokeVertex expected = {
       .position = {1, 2},
-      .non_position_attributes =
-          {
-              .opacity_shift = 0.1,
-              .hcl_shift = {0.2, 0.3, 0.4},
-              .side_derivative = {3, 4},
-              .side_label = {.encoded_value = 5},
-              .forward_derivative = {6, 7},
-              .forward_label = {.encoded_value = 8},
-              .surface_uv = {0.9, 0.1},
-              .paint_animation_offset = 0.25,
-          },
+      .non_position_attributes = {
+          .opacity_shift = 0.1,
+          .hcl_shift = {0.2, 0.3, 0.4},
+          .side_derivative = {3, 4},
+          .side_label = {.encoded_value = 5},
+          .forward_derivative = {6, 7},
+          .forward_label = {.encoded_value = 8},
+          .surface_uv = {0.9, 0.1},
+          .paint_animation_offset = 0.25,
+      },
   };
 
   StrokeVertex::AppendToMesh(mesh, expected);
@@ -859,17 +865,16 @@ TEST(StrokeVertexTest, SetInMesh) {
 
   StrokeVertex expected = {
       .position = {1, 2},
-      .non_position_attributes =
-          {
-              .opacity_shift = -0.5,
-              .hcl_shift = {-1, 0.7, 0.2},
-              .side_derivative = {3, 4},
-              .side_label = StrokeVertex::kExteriorLeftLabel,
-              .forward_derivative = {6, 7},
-              .forward_label = StrokeVertex::kExteriorBackLabel,
-              .surface_uv = {0.8, 0.9},
-              .paint_animation_offset = 0.25,
-          },
+      .non_position_attributes = {
+          .opacity_shift = -0.5,
+          .hcl_shift = {-1, 0.7, 0.2},
+          .side_derivative = {3, 4},
+          .side_label = StrokeVertex::kExteriorLeftLabel,
+          .forward_derivative = {6, 7},
+          .forward_label = StrokeVertex::kExteriorBackLabel,
+          .surface_uv = {0.8, 0.9},
+          .paint_animation_offset = 0.25,
+      },
   };
 
   uint32_t index = 3;
@@ -1053,6 +1058,35 @@ TEST(StrokeVertexDeathTest, MakeCustomPackingArrayWithTooManyAttributes) {
   ASSERT_THAT(format, IsOk());
 
   EXPECT_DEATH_IF_SUPPORTED(StrokeVertex::MakeCustomPackingArray(*format), "");
+}
+
+// Verifies that direct-memcpy mesh accessors CHECK-fail rather than reading or
+// writing out of bounds when `index >= mesh.VertexCount()` (here, index 0 on an
+// empty mesh).
+TEST(StrokeVertexDeathTest, MeshAccessOutOfBoundsCrashes) {
+  MutableMesh mesh(StrokeVertex::FullMeshFormat());
+  EXPECT_DEATH_IF_SUPPORTED(StrokeVertex::GetFromMesh(mesh, 0), "");
+  EXPECT_DEATH_IF_SUPPORTED(StrokeVertex::GetSideDerivativeFromMesh(mesh, 0),
+                            "");
+  EXPECT_DEATH_IF_SUPPORTED(StrokeVertex::SetInMesh(mesh, 0, {}), "");
+  EXPECT_DEATH_IF_SUPPORTED(
+      StrokeVertex::SetSideDerivativeInMesh(mesh, 0, {1, 2}), "");
+}
+
+// Verifies that direct-memcpy mesh accessors CHECK-fail rather than reading or
+// writing past the vertex buffer when given a `MutableMesh` whose vertex stride
+// does not match `sizeof(StrokeVertex)` (a default-constructed `MutableMesh`
+// uses a position-only 8-byte format rather than `FullMeshFormat()`).
+TEST(StrokeVertexDeathTest, MeshAccessWrongStrideCrashes) {
+  MutableMesh mesh;
+  mesh.AppendVertex({0, 0});
+  EXPECT_DEATH_IF_SUPPORTED(StrokeVertex::GetFromMesh(mesh, 0), "");
+  EXPECT_DEATH_IF_SUPPORTED(StrokeVertex::GetSideDerivativeFromMesh(mesh, 0),
+                            "");
+  EXPECT_DEATH_IF_SUPPORTED(StrokeVertex::SetInMesh(mesh, 0, {}), "");
+  EXPECT_DEATH_IF_SUPPORTED(
+      StrokeVertex::SetSideDerivativeInMesh(mesh, 0, {1, 2}), "");
+  EXPECT_DEATH_IF_SUPPORTED(StrokeVertex::AppendToMesh(mesh, {}), "");
 }
 
 }  // namespace

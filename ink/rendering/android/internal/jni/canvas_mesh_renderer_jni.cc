@@ -19,9 +19,9 @@
 
 #include "absl/status/statusor.h"
 #include "absl/strings/string_view.h"
-#include "ink/geometry/internal/jni/mesh_format_native_helper.h"
 #include "ink/geometry/mesh_format.h"
 #include "ink/jni/internal/jni_defines.h"
+#include "ink/jni/internal/native_object_helper.h"
 #include "ink/jni/internal/status_jni_helper.h"
 #include "ink/rendering/skia/common_internal/mesh_specification_data.h"
 
@@ -29,12 +29,13 @@ namespace {
 
 using ::ink::MeshFormat;
 using ::ink::jni::ThrowExceptionFromStatus;
-using ::ink::native::CastToMeshFormat;
+using ::ink::native::CastToObject;
 using ::ink::skia_common_internal::MeshSpecificationData;
 
 absl::StatusOr<MeshSpecificationData> GetMeshSpecificationData(
     jlong raw_ptr_to_mesh_format, jboolean packed) {
-  const MeshFormat& mesh_format = CastToMeshFormat(raw_ptr_to_mesh_format);
+  const MeshFormat& mesh_format =
+      CastToObject<MeshFormat>(raw_ptr_to_mesh_format);
   return packed ? MeshSpecificationData::CreateForStroke(mesh_format)
                 : MeshSpecificationData::CreateForInProgressStroke(mesh_format);
 }
@@ -58,6 +59,12 @@ JNI_METHOD(rendering_android_canvas_internal, CanvasMeshRendererNative, void,
     ThrowExceptionFromStatus(env, spec_data.status());
     return;
   }
+
+  // Note that all this code is counting on the renderer source and attribute
+  // names being in the subset of UTF-8 that overlaps with the "modified UTF-8"
+  // accepted by NewStringUTF. This is a reasonable assumption and this is code
+  // we control, as opposed to user-authored strings, so don't want to add the
+  // overhead of full Unicode support here.
 
   // Attributes
   const auto& attributes = spec_data->attributes;

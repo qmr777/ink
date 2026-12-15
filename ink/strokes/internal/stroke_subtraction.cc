@@ -49,9 +49,9 @@ namespace ink::strokes_internal {
 namespace {
 
 using ::ink::geometry_internal::ComputeSubtraction;
-using ::ink::geometry_internal::ComputeTriangulation;
 using ::ink::geometry_internal::Intersects;
 using ::ink::geometry_internal::ShapeOutline;
+using ::ink::geometry_internal::Triangulate;
 using ::ink::geometry_internal::Triangulation;
 
 // A set of directed boundary edges, where each edge is represented by an
@@ -89,8 +89,11 @@ std::array<double, 3> ComputeBarycentricCoordinates(
   double w_det = p.x * transform[3] + p.y * transform[4] + transform[5];
   double v = v_det / transform[8];
   double w = w_det / transform[8];
-  double u = 1.0 - v - w;
-  return {u, v, w};
+  double u = std::clamp(1.0 - v - w, 0.0, 1.0);
+  v = std::clamp(v, 0.0, 1.0);
+  w = std::clamp(w, 0.0, 1.0);
+  double sum = u + v + w;
+  return {u / sum, v / sum, w / sum};
 }
 
 // A helper function to compute the altitudes of a triangle, given the triangle
@@ -363,10 +366,7 @@ class MeshBuilder {
 // triangulated polygon.
 Triangulation SubtractTriangle(const Triangle& tri,
                                const ShapeOutline& shape_b) {
-  ShapeOutline remaining = ComputeSubtraction(ShapeOutline(tri), shape_b);
-  auto [vertices, triangles] = ComputeTriangulation(remaining);
-  return Triangulation{.vertices = std::move(vertices),
-                       .triangles = std::move(triangles)};
+  return Triangulate(ComputeSubtraction(ShapeOutline(tri), shape_b));
 }
 
 struct SubtractedMesh {

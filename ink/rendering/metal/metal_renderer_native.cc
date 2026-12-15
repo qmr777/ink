@@ -21,34 +21,26 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <utility>
 
 #include "absl/status/statusor.h"
 #include "absl/time/time.h"
+#include "ink/jni/internal/native_object_helper.h"
+#include "ink/jni/internal/status_native.h"
 #include "ink/rendering/metal/metal_renderer.h"
 #include "ink/rendering/metal/metal_renderer_objc_helper.h"
 #include "ink/strokes/in_progress_stroke.h"
 #include "ink/strokes/internal/jni/in_progress_stroke_native_helper.h"
-#include "ink/strokes/internal/jni/stroke_native_helper.h"
 #include "ink/strokes/stroke.h"
 
 using ::ink::InProgressStroke;
 using ::ink::Stroke;
-using ::ink::native::CastToInProgressStrokeWrapper;
-using ::ink::native::CastToStroke;
+using ::ink::native::CastToMutableObject;
+using ::ink::native::CastToObject;
+using ::ink::native::DeleteNativeObject;
+using ::ink::native::InProgressStrokeWrapper;
+using ::ink::native::NewNativeObject;
 using ::ink::rendering::MetalRenderer;
-
-int64_t NewNativeMetalRenderer(MetalRenderer& metal_renderer) {
-  return reinterpret_cast<int64_t>(
-      new MetalRenderer(std::move(metal_renderer)));
-}
-
-MetalRenderer& CastToMetalRenderer(int64_t native_ptr) {
-  return *reinterpret_cast<MetalRenderer*>(native_ptr);
-}
-
-void DeleteNativeMetalRenderer(int64_t native_ptr) {
-  delete reinterpret_cast<MetalRenderer*>(native_ptr);
-}
 
 simd_float4x4 AffineTransformToSimdMatrix(float m00, float m10, float m20,
                                           float m01, float m11, float m21) {
@@ -80,7 +72,7 @@ int64_t MetalRendererNative_create(
     int sample_count,
     void* (*texture_for_id_callback)(int64_t metal_renderer_native_ptr,
                                      const char* texture_id),
-    void (*throw_from_status_callback)(void* jni_env, const void* status)) {
+    StatusNativeThrowFromStatusFn throw_from_status_callback) {
   std::shared_ptr<void> texture_bitmap_store;
   if (texture_for_id_callback != nullptr) {
     texture_bitmap_store =
@@ -94,10 +86,12 @@ int64_t MetalRendererNative_create(
       texture_bitmap_store.get());
 
   if (!metal_renderer.ok()) {
-    throw_from_status_callback(/*jni_env=*/nullptr, &metal_renderer.status());
+    throw_from_status_callback(/*pass_through=*/nullptr,
+                               &metal_renderer.status());
     return 0;
   }
-  int64_t native_ptr = NewNativeMetalRenderer(*metal_renderer);
+  int64_t native_ptr =
+      NewNativeObject<MetalRenderer>(*std::move(metal_renderer));
   if (texture_bitmap_store != nullptr) {
     ink::rendering::metal_objc::SetKotlinMetalRendererNativePtr(
         texture_bitmap_store.get(), native_ptr);
@@ -112,9 +106,11 @@ void MetalRendererNative_drawInProgressStroke(
     float stroke_to_screen_transform_m10, float stroke_to_screen_transform_m20,
     float stroke_to_screen_transform_m01, float stroke_to_screen_transform_m11,
     float stroke_to_screen_transform_m21, int64_t animator_clock_state_millis) {
-  MetalRenderer& metal_renderer = CastToMetalRenderer(native_ptr);
+  MetalRenderer& metal_renderer =
+      CastToMutableObject<MetalRenderer>(native_ptr);
   const InProgressStroke& in_progress_stroke =
-      CastToInProgressStrokeWrapper(in_progress_stroke_native_ptr).Stroke();
+      CastToObject<InProgressStrokeWrapper>(in_progress_stroke_native_ptr)
+          .Stroke();
   simd_float4x4 object_to_canvas_transform = AffineTransformToSimdMatrix(
       stroke_to_screen_transform_m00, stroke_to_screen_transform_m10,
       stroke_to_screen_transform_m20, stroke_to_screen_transform_m01,
@@ -133,8 +129,9 @@ void MetalRendererNative_drawStroke(
     float stroke_to_screen_transform_m20, float stroke_to_screen_transform_m01,
     float stroke_to_screen_transform_m11, float stroke_to_screen_transform_m21,
     int64_t animator_clock_state_millis) {
-  MetalRenderer& metal_renderer = CastToMetalRenderer(native_ptr);
-  const Stroke& stroke = CastToStroke(stroke_native_ptr);
+  MetalRenderer& metal_renderer =
+      CastToMutableObject<MetalRenderer>(native_ptr);
+  const Stroke& stroke = CastToObject<Stroke>(stroke_native_ptr);
   simd_float4x4 object_to_canvas_transform = AffineTransformToSimdMatrix(
       stroke_to_screen_transform_m00, stroke_to_screen_transform_m10,
       stroke_to_screen_transform_m20, stroke_to_screen_transform_m01,
@@ -147,7 +144,7 @@ void MetalRendererNative_drawStroke(
 }
 
 void MetalRendererNative_free(int64_t native_ptr) {
-  DeleteNativeMetalRenderer(native_ptr);
+  DeleteNativeObject<MetalRenderer>(native_ptr);
 }
 
 }  // extern "C"

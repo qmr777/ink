@@ -14,11 +14,13 @@
 
 #include "ink/geometry/internal/mesh_packing.h"
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <optional>
 #include <utility>
 #include <vector>
@@ -26,7 +28,6 @@
 #include "absl/algorithm/container.h"
 #include "absl/base/nullability.h"
 #include "absl/container/flat_hash_map.h"
-#include "absl/container/flat_hash_set.h"
 #include "absl/container/inlined_vector.h"
 #include "absl/log/absl_check.h"
 #include "absl/log/absl_log.h"
@@ -35,6 +36,7 @@
 #include "absl/status/statusor.h"
 #include "absl/strings/substitute.h"
 #include "absl/types/span.h"
+#include "ink/geometry/internal/mesh_constants.h"
 #include "ink/geometry/mesh_format.h"
 #include "ink/geometry/mesh_packing_types.h"
 #include "ink/geometry/point.h"
@@ -81,7 +83,9 @@ bool UnpackedFloatValuesAreRepresentable(
     float packed =
         std::round((unpacked_value[i] - packing_params.components[i].offset) /
                    packing_params.components[i].scale);
-    if (packed < 0 || packed > max_values[i]) return false;
+    if (!std::isfinite(packed) || packed < 0 || packed > max_values[i]) {
+      return false;
+    }
   }
   return true;
 }
@@ -792,6 +796,34 @@ absl::InlinedVector<PartitionInfo, 1> PartitionTriangles(
   return partitions;
 }
 
+float ComputeCodingScale(float range, uint32_t max_value) {
+  ABSL_CHECK(std::isfinite(range));
+  ABSL_CHECK_GE(range, 0.f);
+  ABSL_CHECK_GT(max_value, 0u);
+  // If the min and max are the same, we would get a scale of zero, which
+  // wouldn't make sense, since multiplying by zero is not invertible. In that
+  // case, set the scale to 1 instead.
+  if (range == 0) {
+    return 1;
+  }
+  // Clamp to the smallest normal positive float so `scale` never underflows to
+  // zero (or a subnormal that can flush to zero on GPUs) and ensure the maximum
+  // quantized value stays within `[0, max_value]`. Compare in `double` because
+  // `max_value` can exceed 2^24 - 1 (exact float precision).
+  //
+  // This loop takes at most 2 iterations (at most 1 when `max_value <= 2^24`):
+  // `scale` is normal, so each `std::nextafter` step increases it by strictly
+  // more than `2^-24 * scale`, which overcomes both up to 0.5 ULP downward
+  // rounding in `range / max_value` and (for `max_value > 2^24`) up to 0.5 ULP
+  // upward rounding in `static_cast<float>(max_value)`.
+  float scale = std::max(range / max_value, std::numeric_limits<float>::min());
+  while (static_cast<double>(std::round(range / scale)) >
+         static_cast<double>(max_value)) {
+    scale = std::nextafter(scale, std::numeric_limits<float>::infinity());
+  }
+  return scale;
+}
+
 absl::StatusOr<MeshAttributeCodingParams> ComputeCodingParams(
     MeshFormat::AttributeType type, const MeshAttributeBounds& bounds) {
   int n_components = MeshFormat::ComponentCount(type);
@@ -835,10 +867,8 @@ absl::StatusOr<MeshAttributeCodingParams> ComputeCodingParamsForBitSizes(
           "Failed to compute coding params: range of values exceeds float "
           "precision");
 
-    // If the min and max are the same, we would get a scale of zero, which
-    // wouldn't make sense, since multiplying by zero is not invertible --
-    // so in that case we set the scale to 1 instead.
-    coding_params.components[i].scale = range > 0 ? range / max_values[i] : 1;
+    coding_params.components[i].scale =
+        ComputeCodingScale(range, max_values[i]);
   }
 
   return coding_params;
@@ -911,11 +941,65 @@ absl::StatusOr<CodingParamsArray> ComputeCodingParamsArray(
   return coding_params_array;
 }
 
+absl::StatusOr<std::optional<AttributeBoundsArray>>
+ComputeAttributeBoundsFromPackedData(const MeshFormat& format,
+                                     const CodingParamsArray& unpacking_params,
+                                     absl::Span<const std::byte> vertex_data) {
+  if (vertex_data.empty()) return std::nullopt;
+
+  absl::Span<const MeshFormat::Attribute> attributes = format.Attributes();
+  const uint32_t stride = format.PackedVertexStride();
+  ABSL_DCHECK_EQ(vertex_data.size() % stride, 0u);
+  const size_t n_vertices = vertex_data.size() / stride;
+  constexpr float kInf = std::numeric_limits<float>::infinity();
+
+  AttributeBoundsArray bounds(attributes.size());
+  for (size_t attr_idx = 0; attr_idx < attributes.size(); ++attr_idx) {
+    uint8_t n_components =
+        MeshFormat::ComponentCount(attributes[attr_idx].type);
+    bounds[attr_idx].minimum = SmallArray<float, 4>(n_components, kInf);
+    bounds[attr_idx].maximum = SmallArray<float, 4>(n_components, -kInf);
+  }
+
+  for (size_t v = 0; v < n_vertices; ++v) {
+    const std::byte* vertex_start = &vertex_data[v * stride];
+    for (size_t attr_idx = 0; attr_idx < attributes.size(); ++attr_idx) {
+      const MeshFormat::Attribute& attr = attributes[attr_idx];
+      SmallArray<float, 4> value =
+          UnpackAttribute(attr.type, unpacking_params[attr_idx],
+                          absl::MakeConstSpan(vertex_start + attr.packed_offset,
+                                              attr.packed_width));
+      for (uint8_t c = 0; c < value.Size(); ++c) {
+        if (!ink_internal::IsFinite(value[c])) {
+          return absl::InvalidArgumentError(absl::Substitute(
+              "Non-finite unpacked value found in attribute $0", attr_idx));
+        }
+        bounds[attr_idx].minimum[c] =
+            std::min(bounds[attr_idx].minimum[c], value[c]);
+        bounds[attr_idx].maximum[c] =
+            std::max(bounds[attr_idx].maximum[c], value[c]);
+      }
+    }
+  }
+  return bounds;
+}
+
+namespace {
+
+struct KeptAttribute {
+  uint8_t original_index;
+  MeshFormat::AttributeType type;
+  uint16_t packed_offset;
+  uint8_t packed_width;
+};
+
+}  // namespace
+
 std::vector<std::byte> CopyAndPackPartitionVertices(
     absl::Span<const std::byte> unpacked_vertex_data,
     absl::Span<const uint32_t> partition_vertex_indices,
     const MeshFormat& original_format,
-    const absl::flat_hash_set<MeshFormat::AttributeId>& omit_set,
+    absl::Span<const MeshFormat::AttributeId> omit_attributes,
     const CodingParamsArray& packing_params_array,
     const absl::flat_hash_map<uint32_t, Point>& override_vertex_positions) {
   // These should all be guaranteed by logic in `MutableMesh`.
@@ -930,32 +1014,41 @@ std::vector<std::byte> CopyAndPackPartitionVertices(
   absl::Span<const MeshFormat::Attribute> original_attrs =
       original_format.Attributes();
 
+  absl::InlinedVector<KeptAttribute, kMaxVertexAttributes> kept_attrs;
+  uint16_t current_packed_offset = 0;
+  for (uint8_t original_attr_idx = 0; original_attr_idx < original_attrs.size();
+       ++original_attr_idx) {
+    const MeshFormat::Attribute& original_attr =
+        original_attrs[original_attr_idx];
+    if (absl::c_linear_search(omit_attributes, original_attr.id)) continue;
+    kept_attrs.push_back({
+        .original_index = original_attr_idx,
+        .type = original_attr.type,
+        .packed_offset = current_packed_offset,
+        .packed_width = original_attr.packed_width,
+    });
+    current_packed_offset += original_attr.packed_width;
+  }
+  const size_t packed_vertex_stride = current_packed_offset;
+
   // These should also be guaranteed by logic in `MutableMesh`.
-  size_t n_original_attrs = original_attrs.size();
-  ABSL_CHECK_GT(n_original_attrs, omit_set.size());
-  size_t n_packed_attrs = n_original_attrs - omit_set.size();
-  ABSL_CHECK_EQ(packing_params_array.Size(), n_packed_attrs)
+  ABSL_CHECK(!kept_attrs.empty());
+  ABSL_CHECK_EQ(packing_params_array.Size(), kept_attrs.size())
       << "Wrong number of packing params";
   // This one we only DCHECK, for performance reasons.
   ABSL_DCHECK_LT(*absl::c_max_element(partition_vertex_indices),
                  n_original_vertices)
       << "Partition refers to non-existent vertex";
 
-  size_t packed_vertex_stride = 0;
-  std::vector<size_t> packed_attribute_offsets;
-  packed_attribute_offsets.reserve(n_packed_attrs);
-  for (MeshFormat::Attribute original_attr : original_attrs) {
-    if (omit_set.contains(original_attr.id)) continue;
-    packed_attribute_offsets.push_back(packed_vertex_stride);
-    packed_vertex_stride += original_attr.packed_width;
-  }
+  const bool has_overrides = !override_vertex_positions.empty();
+  const uint8_t position_attr_index = original_format.PositionAttributeIndex();
 
   // Returns the unpacked attribute value read from `unpacked_vertex_data` or
   // the override position, if applicable.
   auto get_unpacked_attribute_value =
       [&](uint32_t original_vertex_index,
-          int original_attribute_index) -> SmallArray<float, 4> {
-    if (original_attribute_index == original_format.PositionAttributeIndex()) {
+          uint8_t original_attribute_index) -> SmallArray<float, 4> {
+    if (has_overrides && original_attribute_index == position_attr_index) {
       auto override_it = override_vertex_positions.find(original_vertex_index);
       if (override_it != override_vertex_positions.end()) {
         return {override_it->second.x, override_it->second.y};
@@ -973,19 +1066,19 @@ std::vector<std::byte> CopyAndPackPartitionVertices(
        ++partition_vertex_idx) {
     uint32_t original_vertex_idx =
         partition_vertex_indices[partition_vertex_idx];
-    for (size_t original_attr_idx = 0, packed_attr_idx = 0;
-         original_attr_idx < n_original_attrs; ++original_attr_idx) {
-      MeshFormat::Attribute original_attr = original_attrs[original_attr_idx];
-      if (omit_set.contains(original_attr.id)) continue;
-      absl::Span<std::byte> packed_value = absl::MakeSpan(
-          &partition_vertex_data[partition_vertex_idx * packed_vertex_stride +
-                                 packed_attribute_offsets[packed_attr_idx]],
-          original_attr.packed_width);
+    std::byte* packed_vertex_start =
+        &partition_vertex_data[partition_vertex_idx * packed_vertex_stride];
+    for (size_t packed_attr_idx = 0; packed_attr_idx < kept_attrs.size();
+         ++packed_attr_idx) {
+      const KeptAttribute& kept_attr = kept_attrs[packed_attr_idx];
+      absl::Span<std::byte> packed_value =
+          absl::MakeSpan(packed_vertex_start + kept_attr.packed_offset,
+                         kept_attr.packed_width);
       mesh_internal::PackAttribute(
-          original_attr.type, packing_params_array[packed_attr_idx],
-          get_unpacked_attribute_value(original_vertex_idx, original_attr_idx),
+          kept_attr.type, packing_params_array[packed_attr_idx],
+          get_unpacked_attribute_value(original_vertex_idx,
+                                       kept_attr.original_index),
           packed_value);
-      ++packed_attr_idx;
     }
   }
 

@@ -19,26 +19,28 @@
 
 #include "absl/status/status.h"
 #include "ink/brush/brush_behavior.h"
-#include "ink/brush/internal/jni/brush_native_helper.h"
+#include "ink/brush/easing_function.h"
+#include "ink/jni/internal/native_object_helper.h"
+#include "ink/jni/internal/status_native.h"
 
 namespace {
 
 using ::ink::BrushBehavior;
+using ::ink::EasingFunction;
 using ::ink::brush_internal::CalculateMinimumRequiredVersion;
 using ::ink::brush_internal::ValidateBrushBehaviorNode;
-using ::ink::native::CastToBrushBehaviorNode;
-using ::ink::native::CastToEasingFunction;
-using ::ink::native::DeleteNativeBrushBehaviorNode;
-using ::ink::native::NewNativeBrushBehaviorNode;
+using ::ink::native::CastToObject;
+using ::ink::native::DeleteNativeObject;
+using ::ink::native::NewNativeObject;
 
 int64_t ValidateAndHoistNode(
-    void* jni_env_pass_through, BrushBehavior::Node node,
-    void (*throw_from_status_callback)(void* jni_env, const void* status)) {
+    void* throw_from_status_pass_through, BrushBehavior::Node node,
+    StatusNativeThrowFromStatusFn throw_from_status_callback) {
   if (absl::Status status = ValidateBrushBehaviorNode(node); !status.ok()) {
-    throw_from_status_callback(jni_env_pass_through, &status);
+    throw_from_status_callback(throw_from_status_pass_through, &status);
     return 0;
   }
-  return NewNativeBrushBehaviorNode(std::move(node));
+  return NewNativeObject<BrushBehavior::Node>(std::move(node));
 }
 
 }  // namespace
@@ -46,11 +48,11 @@ int64_t ValidateAndHoistNode(
 extern "C" {
 
 int64_t SourceNodeNative_create(
-    void* jni_env_pass_through, int source, float source_value_start,
+    void* throw_from_status_pass_through, int source, float source_value_start,
     float source_value_end, int source_out_of_range_behavior,
-    void (*throw_from_status_callback)(void* jni_env, const void* status)) {
+    StatusNativeThrowFromStatusFn throw_from_status_callback) {
   return ValidateAndHoistNode(
-      jni_env_pass_through,
+      throw_from_status_pass_through,
       BrushBehavior::SourceNode{
           .source = static_cast<BrushBehavior::Source>(source),
           .source_out_of_range_behavior =
@@ -62,18 +64,19 @@ int64_t SourceNodeNative_create(
 }
 
 int64_t ConstantNodeNative_create(
-    void* jni_env_pass_through, float value,
-    void (*throw_from_status_callback)(void* jni_env, const void* status)) {
-  return ValidateAndHoistNode(jni_env_pass_through,
+    void* throw_from_status_pass_through, float value,
+    StatusNativeThrowFromStatusFn throw_from_status_callback) {
+  return ValidateAndHoistNode(throw_from_status_pass_through,
                               BrushBehavior::ConstantNode{.value = value},
                               throw_from_status_callback);
 }
 
 int64_t NoiseNodeNative_create(
-    void* jni_env_pass_through, int seed, int vary_over, float base_period,
-    void (*throw_from_status_callback)(void* jni_env, const void* status)) {
+    void* throw_from_status_pass_through, int seed, int vary_over,
+    float base_period,
+    StatusNativeThrowFromStatusFn throw_from_status_callback) {
   return ValidateAndHoistNode(
-      jni_env_pass_through,
+      throw_from_status_pass_through,
       BrushBehavior::NoiseNode{
           .seed = static_cast<uint32_t>(seed),
           .vary_over = static_cast<BrushBehavior::ProgressDomain>(vary_over),
@@ -83,11 +86,11 @@ int64_t NoiseNodeNative_create(
 }
 
 int64_t ToolTypeFilterNodeNative_create(
-    void* jni_env_pass_through, bool mouse_enabled, bool touch_enabled,
-    bool stylus_enabled, bool unknown_enabled,
-    void (*throw_from_status_callback)(void* jni_env, const void* status)) {
+    void* throw_from_status_pass_through, bool mouse_enabled,
+    bool touch_enabled, bool stylus_enabled, bool unknown_enabled,
+    StatusNativeThrowFromStatusFn throw_from_status_callback) {
   return ValidateAndHoistNode(
-      jni_env_pass_through,
+      throw_from_status_pass_through,
       BrushBehavior::ToolTypeFilterNode{
           .enabled_tool_types = {.unknown = unknown_enabled,
                                  .mouse = mouse_enabled,
@@ -98,10 +101,10 @@ int64_t ToolTypeFilterNodeNative_create(
 }
 
 int64_t DampingNodeNative_create(
-    void* jni_env_pass_through, int damp_over, float strength,
-    void (*throw_from_status_callback)(void* jni_env, const void* status)) {
+    void* throw_from_status_pass_through, int damp_over, float strength,
+    StatusNativeThrowFromStatusFn throw_from_status_callback) {
   return ValidateAndHoistNode(
-      jni_env_pass_through,
+      throw_from_status_pass_through,
       BrushBehavior::DampingNode{
           .damp_over = static_cast<BrushBehavior::ProgressDomain>(damp_over),
           .strength = strength,
@@ -110,22 +113,25 @@ int64_t DampingNodeNative_create(
 }
 
 int64_t ResponseNodeNative_create(
-    void* jni_env_pass_through, int64_t easing_function_native_pointer,
-    void (*throw_from_status_callback)(void* jni_env, const void* status)) {
-  return ValidateAndHoistNode(jni_env_pass_through,
-                              BrushBehavior::ResponseNode{
-                                  .response_curve = CastToEasingFunction(
-                                      easing_function_native_pointer),
-                              },
-                              throw_from_status_callback);
+    void* throw_from_status_pass_through,
+    int64_t easing_function_native_pointer,
+    StatusNativeThrowFromStatusFn throw_from_status_callback) {
+  return ValidateAndHoistNode(
+      throw_from_status_pass_through,
+      BrushBehavior::ResponseNode{
+          .response_curve =
+              CastToObject<EasingFunction>(easing_function_native_pointer),
+      },
+      throw_from_status_callback);
 }
 
 int64_t IntegralNodeNative_create(
-    void* jni_env_pass_through, int integrate_over, float integral_value_start,
-    float integral_value_end, int integral_out_of_range_behavior,
-    void (*throw_from_status_callback)(void* jni_env, const void* status)) {
+    void* throw_from_status_pass_through, int integrate_over,
+    float integral_value_start, float integral_value_end,
+    int integral_out_of_range_behavior,
+    StatusNativeThrowFromStatusFn throw_from_status_callback) {
   return ValidateAndHoistNode(
-      jni_env_pass_through,
+      throw_from_status_pass_through,
       BrushBehavior::IntegralNode{
           .integrate_over =
               static_cast<BrushBehavior::ProgressDomain>(integrate_over),
@@ -138,10 +144,10 @@ int64_t IntegralNodeNative_create(
 }
 
 int64_t BinaryOpNodeNative_create(
-    void* jni_env_pass_through, int operation,
-    void (*throw_from_status_callback)(void* jni_env, const void* status)) {
+    void* throw_from_status_pass_through, int operation,
+    StatusNativeThrowFromStatusFn throw_from_status_callback) {
   return ValidateAndHoistNode(
-      jni_env_pass_through,
+      throw_from_status_pass_through,
       BrushBehavior::BinaryOpNode{
           .operation = static_cast<BrushBehavior::BinaryOp>(operation),
       },
@@ -149,10 +155,10 @@ int64_t BinaryOpNodeNative_create(
 }
 
 int64_t InterpolationNodeNative_create(
-    void* jni_env_pass_through, int interpolation,
-    void (*throw_from_status_callback)(void* jni_env, const void* status)) {
+    void* throw_from_status_pass_through, int interpolation,
+    StatusNativeThrowFromStatusFn throw_from_status_callback) {
   return ValidateAndHoistNode(
-      jni_env_pass_through,
+      throw_from_status_pass_through,
       BrushBehavior::InterpolationNode{
           .interpolation =
               static_cast<BrushBehavior::Interpolation>(interpolation),
@@ -161,11 +167,11 @@ int64_t InterpolationNodeNative_create(
 }
 
 int64_t TargetNodeNative_create(
-    void* jni_env_pass_through, int target, float target_modifier_start,
-    float target_modifier_end,
-    void (*throw_from_status_callback)(void* jni_env, const void* status)) {
+    void* throw_from_status_pass_through, int target,
+    float target_modifier_start, float target_modifier_end,
+    StatusNativeThrowFromStatusFn throw_from_status_callback) {
   return ValidateAndHoistNode(
-      jni_env_pass_through,
+      throw_from_status_pass_through,
       BrushBehavior::TargetNode{
           .target = static_cast<BrushBehavior::Target>(target),
           .target_modifier_range = {target_modifier_start, target_modifier_end},
@@ -174,12 +180,12 @@ int64_t TargetNodeNative_create(
 }
 
 int64_t PolarTargetNodeNative_create(
-    void* jni_env_pass_through, int polar_target, float angle_range_start,
-    float angle_range_end, float magnitude_range_start,
+    void* throw_from_status_pass_through, int polar_target,
+    float angle_range_start, float angle_range_end, float magnitude_range_start,
     float magnitude_range_end,
-    void (*throw_from_status_callback)(void* jni_env, const void* status)) {
+    StatusNativeThrowFromStatusFn throw_from_status_callback) {
   return ValidateAndHoistNode(
-      jni_env_pass_through,
+      throw_from_status_pass_through,
       BrushBehavior::PolarTargetNode{
           .target = static_cast<BrushBehavior::PolarTarget>(polar_target),
           .angle_range = {angle_range_start, angle_range_end},
@@ -189,59 +195,60 @@ int64_t PolarTargetNodeNative_create(
 }
 
 void NodeNative_free(int64_t native_ptr) {
-  DeleteNativeBrushBehaviorNode(native_ptr);
+  DeleteNativeObject<BrushBehavior::Node>(native_ptr);
 }
 
 // SourceNode accessors:
 
 int SourceNodeNative_getSourceInt(int64_t native_ptr) {
-  return static_cast<int>(
-      std::get<BrushBehavior::SourceNode>(CastToBrushBehaviorNode(native_ptr))
-          .source);
+  return static_cast<int>(std::get<BrushBehavior::SourceNode>(
+                              CastToObject<BrushBehavior::Node>(native_ptr))
+                              .source);
 }
 
 float SourceNodeNative_getValueRangeStart(int64_t native_ptr) {
   return std::get<BrushBehavior::SourceNode>(
-             CastToBrushBehaviorNode(native_ptr))
+             CastToObject<BrushBehavior::Node>(native_ptr))
       .source_value_range[0];
 }
 
 float SourceNodeNative_getValueRangeEnd(int64_t native_ptr) {
   return std::get<BrushBehavior::SourceNode>(
-             CastToBrushBehaviorNode(native_ptr))
+             CastToObject<BrushBehavior::Node>(native_ptr))
       .source_value_range[1];
 }
 
 int SourceNodeNative_getOutOfRangeBehaviorInt(int64_t native_ptr) {
-  return static_cast<int>(
-      std::get<BrushBehavior::SourceNode>(CastToBrushBehaviorNode(native_ptr))
-          .source_out_of_range_behavior);
+  return static_cast<int>(std::get<BrushBehavior::SourceNode>(
+                              CastToObject<BrushBehavior::Node>(native_ptr))
+                              .source_out_of_range_behavior);
 }
 
 // ConstantNode accessors:
 
 float ConstantNodeNative_getValue(int64_t native_ptr) {
   return std::get<BrushBehavior::ConstantNode>(
-             CastToBrushBehaviorNode(native_ptr))
+             CastToObject<BrushBehavior::Node>(native_ptr))
       .value;
 }
 
 // NoiseNode accessors:
 
 int NoiseNodeNative_getSeed(int64_t native_ptr) {
-  return static_cast<int>(
-      std::get<BrushBehavior::NoiseNode>(CastToBrushBehaviorNode(native_ptr))
-          .seed);
+  return static_cast<int>(std::get<BrushBehavior::NoiseNode>(
+                              CastToObject<BrushBehavior::Node>(native_ptr))
+                              .seed);
 }
 
 int NoiseNodeNative_getVaryOverInt(int64_t native_ptr) {
-  return static_cast<int>(
-      std::get<BrushBehavior::NoiseNode>(CastToBrushBehaviorNode(native_ptr))
-          .vary_over);
+  return static_cast<int>(std::get<BrushBehavior::NoiseNode>(
+                              CastToObject<BrushBehavior::Node>(native_ptr))
+                              .vary_over);
 }
 
 float NoiseNodeNative_getBasePeriod(int64_t native_ptr) {
-  return std::get<BrushBehavior::NoiseNode>(CastToBrushBehaviorNode(native_ptr))
+  return std::get<BrushBehavior::NoiseNode>(
+             CastToObject<BrushBehavior::Node>(native_ptr))
       .base_period;
 }
 
@@ -249,109 +256,110 @@ float NoiseNodeNative_getBasePeriod(int64_t native_ptr) {
 
 bool ToolTypeFilterNodeNative_getMouseEnabled(int64_t native_ptr) {
   return std::get<BrushBehavior::ToolTypeFilterNode>(
-             CastToBrushBehaviorNode(native_ptr))
+             CastToObject<BrushBehavior::Node>(native_ptr))
       .enabled_tool_types.mouse;
 }
 
 bool ToolTypeFilterNodeNative_getTouchEnabled(int64_t native_ptr) {
   return std::get<BrushBehavior::ToolTypeFilterNode>(
-             CastToBrushBehaviorNode(native_ptr))
+             CastToObject<BrushBehavior::Node>(native_ptr))
       .enabled_tool_types.touch;
 }
 
 bool ToolTypeFilterNodeNative_getStylusEnabled(int64_t native_ptr) {
   return std::get<BrushBehavior::ToolTypeFilterNode>(
-             CastToBrushBehaviorNode(native_ptr))
+             CastToObject<BrushBehavior::Node>(native_ptr))
       .enabled_tool_types.stylus;
 }
 
 bool ToolTypeFilterNodeNative_getUnknownEnabled(int64_t native_ptr) {
   return std::get<BrushBehavior::ToolTypeFilterNode>(
-             CastToBrushBehaviorNode(native_ptr))
+             CastToObject<BrushBehavior::Node>(native_ptr))
       .enabled_tool_types.unknown;
 }
 
 // DampingNode accessors:
 
 int DampingNodeNative_getDampOverInt(int64_t native_ptr) {
-  return static_cast<int>(
-      std::get<BrushBehavior::DampingNode>(CastToBrushBehaviorNode(native_ptr))
-          .damp_over);
+  return static_cast<int>(std::get<BrushBehavior::DampingNode>(
+                              CastToObject<BrushBehavior::Node>(native_ptr))
+                              .damp_over);
 }
 
 float DampingNodeNative_getStrength(int64_t native_ptr) {
   return std::get<BrushBehavior::DampingNode>(
-             CastToBrushBehaviorNode(native_ptr))
+             CastToObject<BrushBehavior::Node>(native_ptr))
       .strength;
 }
 
 // ResponseNode accessors:
 
 int64_t ResponseNodeNative_getResponseCurvePointer(int64_t native_ptr) {
-  return reinterpret_cast<int64_t>(&std::get<BrushBehavior::ResponseNode>(
-                                        CastToBrushBehaviorNode(native_ptr))
-                                        .response_curve);
+  return reinterpret_cast<int64_t>(
+      &std::get<BrushBehavior::ResponseNode>(
+           CastToObject<BrushBehavior::Node>(native_ptr))
+           .response_curve);
 }
 
 // IntegralNode accessors:
 
 int IntegralNodeNative_getIntegrateOverInt(int64_t native_ptr) {
-  return static_cast<int>(
-      std::get<BrushBehavior::IntegralNode>(CastToBrushBehaviorNode(native_ptr))
-          .integrate_over);
+  return static_cast<int>(std::get<BrushBehavior::IntegralNode>(
+                              CastToObject<BrushBehavior::Node>(native_ptr))
+                              .integrate_over);
 }
 
 float IntegralNodeNative_getValueRangeStart(int64_t native_ptr) {
   return std::get<BrushBehavior::IntegralNode>(
-             CastToBrushBehaviorNode(native_ptr))
+             CastToObject<BrushBehavior::Node>(native_ptr))
       .integral_value_range[0];
 }
 
 float IntegralNodeNative_getValueRangeEnd(int64_t native_ptr) {
   return std::get<BrushBehavior::IntegralNode>(
-             CastToBrushBehaviorNode(native_ptr))
+             CastToObject<BrushBehavior::Node>(native_ptr))
       .integral_value_range[1];
 }
 
 int IntegralNodeNative_getOutOfRangeBehaviorInt(int64_t native_ptr) {
-  return static_cast<int>(
-      std::get<BrushBehavior::IntegralNode>(CastToBrushBehaviorNode(native_ptr))
-          .integral_out_of_range_behavior);
+  return static_cast<int>(std::get<BrushBehavior::IntegralNode>(
+                              CastToObject<BrushBehavior::Node>(native_ptr))
+                              .integral_out_of_range_behavior);
 }
 
 // BinaryOpNode accessors:
 
 int BinaryOpNodeNative_getOperationInt(int64_t native_ptr) {
-  return static_cast<int>(
-      std::get<BrushBehavior::BinaryOpNode>(CastToBrushBehaviorNode(native_ptr))
-          .operation);
+  return static_cast<int>(std::get<BrushBehavior::BinaryOpNode>(
+                              CastToObject<BrushBehavior::Node>(native_ptr))
+                              .operation);
 }
 
 // InterpolationNode accessors:
 
 int InterpolationNodeNative_getInterpolationInt(int64_t native_ptr) {
   return static_cast<int>(std::get<BrushBehavior::InterpolationNode>(
-                              CastToBrushBehaviorNode(native_ptr))
+                              CastToObject<BrushBehavior::Node>(native_ptr))
                               .interpolation);
 }
 
 // TargetNode accessors:
 
 int TargetNodeNative_getTargetInt(int64_t native_ptr) {
-  return static_cast<int>(
-      std::get<BrushBehavior::TargetNode>(CastToBrushBehaviorNode(native_ptr))
-          .target);
+  return static_cast<int>(std::get<BrushBehavior::TargetNode>(
+                              CastToObject<BrushBehavior::Node>(native_ptr))
+                              .target);
 }
 
 float TargetNodeNative_getModifierRangeStart(int64_t native_ptr) {
   return std::get<BrushBehavior::TargetNode>(
-             CastToBrushBehaviorNode(native_ptr))
+             CastToObject<BrushBehavior::Node>(native_ptr))
       .target_modifier_range[0];
 }
 
 float TargetNodeNative_getModifierRangeEnd(int64_t native_ptr) {
   return std::get<BrushBehavior::TargetNode>(
-             CastToBrushBehaviorNode(native_ptr))
+             CastToObject<BrushBehavior::Node>(native_ptr))
       .target_modifier_range[1];
 }
 
@@ -359,36 +367,37 @@ float TargetNodeNative_getModifierRangeEnd(int64_t native_ptr) {
 
 int PolarTargetNodeNative_getTargetInt(int64_t native_ptr) {
   return static_cast<int>(std::get<BrushBehavior::PolarTargetNode>(
-                              CastToBrushBehaviorNode(native_ptr))
+                              CastToObject<BrushBehavior::Node>(native_ptr))
                               .target);
 }
 
 float PolarTargetNodeNative_getAngleRangeStart(int64_t native_ptr) {
   return std::get<BrushBehavior::PolarTargetNode>(
-             CastToBrushBehaviorNode(native_ptr))
+             CastToObject<BrushBehavior::Node>(native_ptr))
       .angle_range[0];
 }
 
 float PolarTargetNodeNative_getAngleRangeEnd(int64_t native_ptr) {
   return std::get<BrushBehavior::PolarTargetNode>(
-             CastToBrushBehaviorNode(native_ptr))
+             CastToObject<BrushBehavior::Node>(native_ptr))
       .angle_range[1];
 }
 
 float PolarTargetNodeNative_getMagnitudeRangeStart(int64_t native_ptr) {
   return std::get<BrushBehavior::PolarTargetNode>(
-             CastToBrushBehaviorNode(native_ptr))
+             CastToObject<BrushBehavior::Node>(native_ptr))
       .magnitude_range[0];
 }
 
 float PolarTargetNodeNative_getMagnitudeRangeEnd(int64_t native_ptr) {
   return std::get<BrushBehavior::PolarTargetNode>(
-             CastToBrushBehaviorNode(native_ptr))
+             CastToObject<BrushBehavior::Node>(native_ptr))
       .magnitude_range[1];
 }
 
 int NodeNative_calculateMinimumRequiredVersion(int64_t native_ptr) {
-  return CalculateMinimumRequiredVersion(CastToBrushBehaviorNode(native_ptr))
+  return CalculateMinimumRequiredVersion(
+             CastToObject<BrushBehavior::Node>(native_ptr))
       .value();
 }
 

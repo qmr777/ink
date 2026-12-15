@@ -60,14 +60,28 @@ constexpr absl::string_view kNumTextureAnimationColumnsName =
     "uNumTextureAnimationColumns";
 constexpr absl::string_view kAnimationRepeatModeName = "uAnimationRepeatMode";
 
-// Shared fragment shader used for both InProgressStroke and Stroke.
+// Fragment shader used when `varyings.color` holds unpremultiplied Oklab color
+// (used whenever the mesh format includes `hclShift`).
 constexpr absl::string_view kFragmentMain = R"(
   float2 main(const Varyings varyings, out float4 color) {
-    float4 rgba = convertOklabToLinearSrgb(varyings.colorOklab);
-    rgba.rgb *= rgba.a;
-    color = rgba * simulatedPixelCoverage(varyings.pixelsPerDimension,
-                                          varyings.normalizedToEdgeLRFB,
-                                          varyings.outsetPixelsLRFB);
+    float4 rgba = convertOklabToLinearSrgb(varyings.color);
+    rgba.a *= simulatedPixelCoverage(varyings.pixelsPerDimension,
+                                     varyings.normalizedToEdgeLRFB,
+                                     varyings.outsetPixelsLRFB);
+    color = float4(rgba.rgb * rgba.a, rgba.a);
+    return varyings.textureCoords;
+  })";
+
+// Fragment shader used when the stroke format omits `hclShift`, so the vertex
+// shader already converted the draw-call-constant RGB from Oklab to
+// unpremultiplied linear sRGB in `varyings.color`.
+constexpr absl::string_view kFragmentMainLinearColor = R"(
+  float2 main(const Varyings varyings, out float4 color) {
+    float4 rgba = varyings.color;
+    rgba.a *= simulatedPixelCoverage(varyings.pixelsPerDimension,
+                                     varyings.normalizedToEdgeLRFB,
+                                     varyings.outsetPixelsLRFB);
+    color = float4(rgba.rgb * rgba.a, rgba.a);
     return varyings.textureCoords;
   })";
 
@@ -147,7 +161,7 @@ MeshSpecificationData MeshSpecificationData::CreateForInProgressStroke() {
             varyings.normalizedToEdgeLRFB,
             varyings.outsetPixelsLRFB);
 
-        varyings.colorOklab = applyHCLAndOpacityShift(
+        varyings.color = applyHCLAndOpacityShift(
             attributes.hclShift, attributes.positionAndOpacityShift.z,
             uBrushColorOklab);
 
@@ -213,26 +227,26 @@ MeshSpecificationData MeshSpecificationData::CreateForInProgressStroke() {
   return MeshSpecificationData{
       .attributes = rendering_attributes,
       .vertex_stride = kInProgressStrokeFormat.UnpackedVertexStride(),
-      .varyings = {{.type = VaryingType::kFloat4, .name = "colorOklab"},
-                   {.type = VaryingType::kFloat2, .name = "textureCoords"},
-                   {.type = VaryingType::kFloat2, .name = "pixelsPerDimension"},
-                   {.type = VaryingType::kFloat4,
-                    .name = "normalizedToEdgeLRFB"},
-                   {.type = VaryingType::kFloat4, .name = "outsetPixelsLRFB"}},
-      .uniforms =
-          {{.type = UniformType::kFloat4,
-            .id = UniformId::kObjectToCanvasLinearComponent},
-           {.type = UniformType::kFloat4, .id = UniformId::kBrushColorOklab},
-           {.type = UniformType::kInt, .id = UniformId::kTextureMapping},
-           {.type = UniformType::kFloat,
-            .id = UniformId::kTextureAnimationProgress},
-           {.type = UniformType::kInt,
-            .id = UniformId::kNumTextureAnimationFrames},
-           {.type = UniformType::kInt,
-            .id = UniformId::kNumTextureAnimationRows},
-           {.type = UniformType::kInt,
-            .id = UniformId::kNumTextureAnimationColumns},
-           {.type = UniformType::kInt, .id = UniformId::kAnimationRepeatMode}},
+      .varyings = {
+          {.type = VaryingType::kFloat4, .name = "color"},
+          {.type = VaryingType::kFloat2, .name = "textureCoords"},
+          {.type = VaryingType::kFloat2, .name = "pixelsPerDimension"},
+          {.type = VaryingType::kFloat4, .name = "normalizedToEdgeLRFB"},
+          {.type = VaryingType::kFloat4, .name = "outsetPixelsLRFB"}},
+      .uniforms = {
+          {.type = UniformType::kFloat4,
+           .id = UniformId::kObjectToCanvasLinearComponent},
+          {.type = UniformType::kFloat4, .id = UniformId::kBrushColorOklab},
+          {.type = UniformType::kInt, .id = UniformId::kTextureMapping},
+          {.type = UniformType::kFloat,
+           .id = UniformId::kTextureAnimationProgress},
+          {.type = UniformType::kInt,
+           .id = UniformId::kNumTextureAnimationFrames},
+          {.type = UniformType::kInt,
+           .id = UniformId::kNumTextureAnimationRows},
+          {.type = UniformType::kInt,
+           .id = UniformId::kNumTextureAnimationColumns},
+          {.type = UniformType::kInt, .id = UniformId::kAnimationRepeatMode}},
       .vertex_shader_source = absl::StrCat(
           kSkSLCommonShaderHelpers, kSkSLVertexShaderHelpers, kVertexMain),
       .fragment_shader_source = absl::StrCat(
@@ -297,15 +311,18 @@ absl::StatusOr<MeshSpecificationData> MeshSpecificationData::CreateForStroke(
             varyings.normalizedToEdgeLRFB,
             varyings.outsetPixelsLRFB);
   )";
+  // `varyings.color` holds unpremultiplied Oklab when `hclShift` is present
+  // (converted in `kFragmentMain`), and unpremultiplied linear sRGB otherwise
+  // (consumed directly by `kFragmentMainLinearColor`).
   constexpr absl::string_view kVertexMainColorWithHclShift = R"(
-        varyings.colorOklab = applyHCLAndOpacityShift(
+        varyings.color = applyHCLAndOpacityShift(
             unpackHCLColorShift(attributes.hclShift),
             positionAndOpacityShift.z,
             uBrushColorOklab);
   )";
   constexpr absl::string_view kVertexMainColorWithoutHclShift = R"(
-        varyings.colorOklab = float4(
-            uBrushColorOklab.xyz,
+        varyings.color = float4(
+            convertOklabToLinearSrgb(uBrushColorOklab).rgb,
             applyOpacityShift(positionAndOpacityShift.z, uBrushColorOklab.a));
   )";
 
@@ -378,35 +395,37 @@ absl::StatusOr<MeshSpecificationData> MeshSpecificationData::CreateForStroke(
       .attributes = SmallArray<Attribute, kMaxAttributes>(
           absl::MakeSpan(mesh_specification_attributes)),
       .vertex_stride = mesh_format.PackedVertexStride(),
-      .varyings = {{.type = VaryingType::kFloat4, .name = "colorOklab"},
-                   {.type = VaryingType::kFloat2, .name = "pixelsPerDimension"},
-                   {.type = VaryingType::kFloat4,
-                    .name = "normalizedToEdgeLRFB"},
-                   {.type = VaryingType::kFloat4, .name = "outsetPixelsLRFB"},
-                   {.type = VaryingType::kFloat2, .name = "textureCoords"}},
-      .uniforms =
-          {{.type = UniformType::kFloat4,
-            .id = UniformId::kObjectToCanvasLinearComponent},
-           {.type = UniformType::kFloat4, .id = UniformId::kBrushColorOklab},
-           {.type = UniformType::kFloat4,
-            .id = UniformId::kPositionUnpackingTransform,
-            .unpacking_attribute_index = attribute_indices.position},
-           {.type = UniformType::kFloat4,
-            .id = UniformId::kSideDerivativeUnpackingTransform,
-            .unpacking_attribute_index = attribute_indices.side_derivative},
-           {.type = UniformType::kFloat4,
-            .id = UniformId::kForwardDerivativeUnpackingTransform,
-            .unpacking_attribute_index = attribute_indices.forward_derivative},
-           {.type = UniformType::kInt, .id = UniformId::kTextureMapping},
-           {.type = UniformType::kFloat,
-            .id = UniformId::kTextureAnimationProgress},
-           {.type = UniformType::kInt,
-            .id = UniformId::kNumTextureAnimationFrames},
-           {.type = UniformType::kInt,
-            .id = UniformId::kNumTextureAnimationRows},
-           {.type = UniformType::kInt,
-            .id = UniformId::kNumTextureAnimationColumns},
-           {.type = UniformType::kInt, .id = UniformId::kAnimationRepeatMode}},
+      .varyings = {
+          // Holds unpremultiplied Oklab when `hclShift` is present, or
+          // unpremultiplied linear sRGB otherwise.
+          {.type = VaryingType::kFloat4, .name = "color"},
+          {.type = VaryingType::kFloat2, .name = "pixelsPerDimension"},
+          {.type = VaryingType::kFloat4, .name = "normalizedToEdgeLRFB"},
+          {.type = VaryingType::kFloat4, .name = "outsetPixelsLRFB"},
+          {.type = VaryingType::kFloat2, .name = "textureCoords"}},
+      .uniforms = {
+          {.type = UniformType::kFloat4,
+           .id = UniformId::kObjectToCanvasLinearComponent},
+          {.type = UniformType::kFloat4, .id = UniformId::kBrushColorOklab},
+          {.type = UniformType::kFloat4,
+           .id = UniformId::kPositionUnpackingTransform,
+           .unpacking_attribute_index = attribute_indices.position},
+          {.type = UniformType::kFloat4,
+           .id = UniformId::kSideDerivativeUnpackingTransform,
+           .unpacking_attribute_index = attribute_indices.side_derivative},
+          {.type = UniformType::kFloat4,
+           .id = UniformId::kForwardDerivativeUnpackingTransform,
+           .unpacking_attribute_index = attribute_indices.forward_derivative},
+          {.type = UniformType::kInt, .id = UniformId::kTextureMapping},
+          {.type = UniformType::kFloat,
+           .id = UniformId::kTextureAnimationProgress},
+          {.type = UniformType::kInt,
+           .id = UniformId::kNumTextureAnimationFrames},
+          {.type = UniformType::kInt,
+           .id = UniformId::kNumTextureAnimationRows},
+          {.type = UniformType::kInt,
+           .id = UniformId::kNumTextureAnimationColumns},
+          {.type = UniformType::kInt, .id = UniformId::kAnimationRepeatMode}},
       .vertex_shader_source = absl::StrCat(
           kSkSLCommonShaderHelpers, kSkSLVertexShaderHelpers, kVertexMainStart,
           types_and_offsets.hcl_shift.has_value()
@@ -420,7 +439,9 @@ absl::StatusOr<MeshSpecificationData> MeshSpecificationData::CreateForStroke(
               : kVertexMainTextureUvWithoutSurfaceUv,
           kVertexMainEnd),
       .fragment_shader_source = absl::StrCat(
-          kSkSLCommonShaderHelpers, kSkSLFragmentShaderHelpers, kFragmentMain)};
+          kSkSLCommonShaderHelpers, kSkSLFragmentShaderHelpers,
+          types_and_offsets.hcl_shift.has_value() ? kFragmentMain
+                                                  : kFragmentMainLinearColor)};
 }
 
 }  // namespace ink::skia_common_internal

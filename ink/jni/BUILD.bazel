@@ -33,11 +33,11 @@ cc_binary(
             "@platforms//os:ios",
             "@platforms//os:macos",
         ): [
-            "-Wl,-exported_symbols_list,$(location :exported_symbols.txt)",
+            "-Wl,-exported_symbols_list,$(execpath :exported_symbols.txt)",
         ],
         "//conditions:default": [
             # Use a linker script to limit exported symbols to JNI functions.
-            "-Wl,--version-script=$(location :jni.lds)",
+            "-Wl,--version-script=$(execpath :jni.lds)",
         ],
     }),
     linkshared = 1,
@@ -61,6 +61,7 @@ cc_library(
         "//ink/geometry/internal/jni",
         "//ink/jni/internal:jni",
         "//ink/rendering/android/internal/jni",
+        "//ink/rendering/opengl:jni",
         "//ink/strokes/internal/jni",
     ],
 )

@@ -23,7 +23,6 @@
 #include <vector>
 
 #include "absl/container/flat_hash_map.h"
-#include "absl/container/flat_hash_set.h"
 #include "absl/container/inlined_vector.h"
 #include "absl/status/statusor.h"
 #include "absl/types/span.h"
@@ -196,6 +195,17 @@ absl::InlinedVector<PartitionInfo, 1> PartitionTriangles(
     absl::Span<const std::byte> index_data,
     MeshFormat::IndexFormat index_format, uint64_t max_vertices_per_partition);
 
+// Computes the quantization scale for an attribute component with non-negative
+// finite `range` (`max - min`) packed into integer values `[0, max_value]`.
+//
+// - If `range == 0`, returns `1.0f` (since multiplying by zero is not
+//   invertible).
+// - Otherwise, returns a finite, positive, normal (`>= FLT_MIN`) float `scale`
+//   such that `std::round(range / scale) <= max_value`.
+//
+// CHECK-fails if `range` is negative or non-finite, or if `max_value == 0`.
+float ComputeCodingScale(float range, uint32_t max_value);
+
 // Returns the `MeshAttributeCodingParams` for packing or unpacking the given
 // attribute type. `bounds` must contain the minimum and maximum values of the
 // attribute, respectively.
@@ -235,12 +245,20 @@ absl::StatusOr<CodingParamsArray> ComputeCodingParamsArray(
     absl::Span<const std::optional<MeshAttributeCodingParams>>
         custom_coding_params_array = {});
 
+// Computes the component-wise minimum and maximum of each vertex attribute in
+// `vertex_data` after unpacking with `unpacking_params`. Returns `std::nullopt`
+// if `vertex_data` is empty, or an error if any unpacked value is non-finite.
+absl::StatusOr<std::optional<AttributeBoundsArray>>
+ComputeAttributeBoundsFromPackedData(const MeshFormat& format,
+                                     const CodingParamsArray& unpacking_params,
+                                     absl::Span<const std::byte> vertex_data);
+
 // Returns a vector of bytes containing a packed copy of a subset of the
 // vertices and attributes stored in `unpacked_vertex_data`.
 // `unpacked_vertex_data` is expected to contain vertices in unpacked form, in
 // the format specified by `format`.  `partition_vertex_indices` specifies the
 // desired subset, and its order, by indices of the vertices in
-// `unpacked_vertex_data`. `omit_set` indicates attributes that should be
+// `unpacked_vertex_data`. `omit_attributes` indicates attributes that should be
 // omitted from the packed data. `packing_params_array` is used to perform the
 // packing of the non-omitted attributes, and is expected to be the result of
 // calling `ComputePackingParams`.
@@ -252,13 +270,14 @@ absl::StatusOr<CodingParamsArray> ComputeCodingParamsArray(
 // This CHECK-fails if:
 // - `unpacked_vertex_data` or `partition_vertex_indices` is empty
 // - `unpacked_vertex_data.size()` is not divisible by
-//   `format.UnpackedVertexStride()`
-// - `omit_set.size() >= format.Attributes.size()`
-// - `packing_params_array.Size() != format.Attributes.size() - omit_set.size()`
+//   `original_format.UnpackedVertexStride()`
+// - all attributes of `original_format` are omitted
+// - `packing_params_array.Size()` does not equal the number of non-omitted
+//   attributes in `original_format`
 //
 // This also DCHECK-fails (for performance reasons) if
 // `partition_vertex_indices` contains any element >=
-// `unpacked_vertex_data.size()` / `format.UnpackedVertexStride()`.
+// `unpacked_vertex_data.size()` / `original_format.UnpackedVertexStride()`.
 //
 // These conditions are all expected to be guaranteed by the logic in
 // `MutableMesh`.
@@ -266,7 +285,7 @@ std::vector<std::byte> CopyAndPackPartitionVertices(
     absl::Span<const std::byte> unpacked_vertex_data,
     absl::Span<const uint32_t> partition_vertex_indices,
     const MeshFormat& original_format,
-    const absl::flat_hash_set<MeshFormat::AttributeId>& omit_set,
+    absl::Span<const MeshFormat::AttributeId> omit_attributes,
     const CodingParamsArray& packing_params_array,
     const absl::flat_hash_map<uint32_t, Point>& override_vertex_positions);
 

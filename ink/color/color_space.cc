@@ -32,11 +32,13 @@ namespace {
 //
 // See https://color.org/chardata/rgb/sRGB.pdf and
 // https://color.org/chardata/rgb/srgb.xalter.
+// LINT.IfChange(srgb_transfer_parameters)
 constexpr double kSrgbA = 1.0 / 1.055;
 constexpr double kSrgbB = 0.055 / 1.055;
 constexpr double kSrgbC = 1.0 / 12.92;
 constexpr double kSrgbD = 0.04045;
 constexpr double kSrgbG = 2.4;
+// LINT.ThenChange(../rendering/webgpu/StrokeShader.wgsl:srgb_transfer_function)
 
 // The matrices below all have the following properties:
 // - They convert between an RGB color space and XYZ-D65, or vice-versa.
@@ -108,6 +110,7 @@ float GammaDecode(float encoded_value, ColorSpace space) {
   return 0.0f;
 }
 
+// LINT.IfChange(srgb_gamma_encode)
 float GammaEncode(float linear_value, ColorSpace space) {
   switch (space) {
     case ColorSpace::kSrgb:
@@ -123,6 +126,7 @@ float GammaEncode(float linear_value, ColorSpace space) {
                    << static_cast<int>(space);
   return 0.0f;
 }
+// LINT.ThenChange(../rendering/webgpu/StrokeShader.wgsl:srgb_transfer_function)
 
 namespace {
 
@@ -163,18 +167,6 @@ std::array<float, 4> ConvertColor(
   const std::array<double, 9> conversion_matrix =
       MultMat3ByMat3(GetFromXyzD65(target), GetToXyzD65(source));
   return MultMat3ByVec4(conversion_matrix, rgba_linear_nonpremultiplied);
-}
-
-std::array<float, 5> GetGammaDecodingParameters(ColorSpace space) {
-  switch (space) {
-    case ColorSpace::kSrgb:
-    case ColorSpace::kDisplayP3: {
-      // sRGB and Display P3 use the same gamma curve: the sRGB curve.
-      return {kSrgbA, kSrgbB, kSrgbC, kSrgbD, kSrgbG};
-    }
-  }
-  ABSL_LOG(DFATAL) << "Unknown ColorSpace enum value " << space;
-  return {};
 }
 
 std::array<float, 9> GetColorSpaceToXyzD65Matrix(ColorSpace space,

@@ -227,14 +227,14 @@ inline constexpr absl::string_view kSkSLVertexShaderHelpers =
 
       float pixelOutsetTarget =
           targetAntialiasingPixelOutset(pixelsPerDimension.x);
-      float2 outsetTargets =
-          float2(pixelOutsetTarget) / max(float2(0.000001), pixelsPerDimension);
-      float2 outsets = min(outsetTargets, decodeMargins(labels));
-      outsets.x = mix(outsetTargets.x, outsets.x,
-                      saturate(4.0 * pixelsPerDimension.x - 1.0));
+      float2 clampedPixels = max(float2(0.000001), pixelsPerDimension);
+      float2 outsetPixels = min(float2(pixelOutsetTarget),
+                                decodeMargins(labels) * clampedPixels);
+      outsetPixels.x = mix(pixelOutsetTarget, outsetPixels.x,
+                           saturate(4.0 * pixelsPerDimension.x - 1.0));
       float4 fromEdge = float4(1.0) - normalizedToEdgeLRFB;
-      outsetPixelsLRFB =
-          pixelOutsetTarget * fromEdge * (outsets / outsetTargets).xxyy;
+      outsetPixelsLRFB = fromEdge * outsetPixels.xxyy;
+      float2 outsets = outsetPixels / clampedPixels;
 
       float2 sideOutset = sign(labels.x) * outsets.x * sideDerivative;
       float2 forwardOutset = sign(labels.y) * outsets.y * forwardDerivative;
@@ -300,22 +300,25 @@ inline constexpr absl::string_view kSkSLVertexShaderHelpers =
         const int numTextureAnimationRows,
         const int numTextureAnimationColumns,
         const int animationRepeatMode) {
+      if (numTextureAnimationFrames <= 1 ||
+          numTextureAnimationRows <= 0 ||
+          numTextureAnimationColumns <= 0) {
+        return surfaceUv;
+      }
       float rawProgress = textureAnimationProgress + particleAnimationOffset;
-      float restartModeIndex = calculateAnimationRestartModeFrameIndex(
-          rawProgress, numTextureAnimationFrames);
-      float reverseModeIndex = calculateAnimationReverseModeFrameIndex(
-          rawProgress, numTextureAnimationFrames);
-      // Select between `restartModeIndex` and `reverseModeIndex` depending on
-      // whether `animationRepeatMode` is 0 or 1.  (But maybe a simple branch
-      // would be fine here?)
-      float frameIndex = mix(restartModeIndex, reverseModeIndex,
-                             float(animationRepeatMode));
+      float frameIndex = 0.0;
+      if (animationRepeatMode == 1) {
+        frameIndex = calculateAnimationReverseModeFrameIndex(
+            rawProgress, numTextureAnimationFrames);
+      } else {
+        frameIndex = calculateAnimationRestartModeFrameIndex(
+            rawProgress, numTextureAnimationFrames);
+      }
 
       float numRows = float(numTextureAnimationRows);
       float numColumns = float(numTextureAnimationColumns);
-      float frameRowFractional = frameIndex / numColumns;
-      float frameRow = floor(frameRowFractional);
-      float frameColumn = floor(fract(frameRowFractional) * numColumns);
+      float frameRow = floor(frameIndex / numColumns);
+      float frameColumn = frameIndex - frameRow * numColumns;
       return vec2((surfaceUv.x + frameColumn) / numColumns,
                   (surfaceUv.y + frameRow) / numRows);
     })"
@@ -497,18 +500,22 @@ inline constexpr absl::string_view kSkSLVertexShaderHelpers =
     float unpackPaintAnimationOffset(const float unpackedValue) {
       return unpackedValue;
     })"
-    // A [0, 1) paint animation offset can be packed into one byte, where 0.0
-    // maps to 0 and 1.0 (or rather, values just below 1.0) maps to 255. This
-    // [0, 255] byte is exposed to the shader as a [0, 1] half float. So to
-    // unpack, we simply cast the [0, 1] half float to a full float to get a [0,
-    // 1] paint animation offset. (A paint animation offset of exactly 1 will be
-    // harmlessly wrapped back to 0.)
+    // A [0, 1) paint animation offset can be packed into one byte using step
+    // size 1/240. Modeled strokes are pre-quantized to bytes [0, 239] (wrapping
+    // values near 1.0 to 0), though unquantized [0, 1) values packed directly
+    // into a mesh can round up to byte 240 (producing 1.0, which is harmlessly
+    // wrapped back to 0). This byte is exposed to the shader as a [0, 1] half
+    // float normalized by 255. Round back to the exact integer byte by scaling
+    // by 255.0 before dividing by 240.0 in full float precision, avoiding
+    // 16-bit float rounding across animation frame boundaries.
     R"(
     float unpackPaintAnimationOffset(const half packedValue0To1) {
-      return float(packedValue0To1);
+      float packedValue0To255 = floor(255.0 * float(packedValue0To1) + 0.5);
+      return packedValue0To255 / 240.0;
     })"
     // LINT.ThenChange(
-    //     ../../../strokes/internal/stroke_vertex.cc:anim_packing)
+    //     ../../../strokes/internal/stroke_vertex.h:anim_packing,
+    //     ../../webgpu/StrokeShader.wgsl:surface_uv_unpacking)
     "";
 
 }  // namespace ink::skia_common_internal

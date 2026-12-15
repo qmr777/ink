@@ -277,6 +277,7 @@ cc_test(
     shard_count = 2,
     deps = [
         ":fuzz_domains",
+        ":point",
         ":segment",
         ":type_matchers",
         "@abseil-cpp//absl/strings",
@@ -430,7 +431,6 @@ cc_library(
         "//ink/geometry/internal:mesh_constants",
         "//ink/types:small_array",
         "@abseil-cpp//absl/algorithm:container",
-        "@abseil-cpp//absl/container:flat_hash_set",
         "@abseil-cpp//absl/log:absl_log",
         "@abseil-cpp//absl/status",
         "@abseil-cpp//absl/status:statusor",
@@ -495,6 +495,7 @@ cc_library(
         ":rect",
         ":triangle",
         ":vec",
+        "//ink/geometry/internal:mesh_constants",
         "//ink/geometry/internal:mesh_packing",
         "//ink/types:small_array",
         "//ink/types/internal:float",
@@ -705,6 +706,7 @@ cc_test(
 
 cc_library(
     name = "convex_hull",
+    srcs = ["convex_hull.cc"],
     hdrs = ["convex_hull.h"],
     deps = [
         ":point",
@@ -719,8 +721,11 @@ cc_test(
     srcs = ["convex_hull_test.cc"],
     deps = [
         ":convex_hull",
+        ":fuzz_domains",
         ":point",
-        "@googletest//:gtest_main",
+        "//ink/geometry/internal:predicates",
+        "@fuzztest//fuzztest",
+        "@fuzztest//fuzztest:fuzztest_gtest_main",
     ],
 )
 
@@ -746,6 +751,7 @@ cc_test(
     srcs = ["mutable_mesh_benchmark.cc"],
     deps = [
         ":mesh",
+        ":mesh_format",
         ":mesh_test_helpers",
         ":mutable_mesh",
         ":point",

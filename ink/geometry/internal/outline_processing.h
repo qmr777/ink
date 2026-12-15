@@ -21,7 +21,6 @@
 #include "absl/types/span.h"
 #include "ink/geometry/point.h"
 #include "ink/geometry/rect.h"
-#include "ink/geometry/segment.h"
 #include "ink/geometry/triangle.h"
 
 namespace ink::geometry_internal {
@@ -140,27 +139,11 @@ bool Intersects(const ShapeOutline& shape, const Point& p);
 // Intersection of a shape with an axis-aligned rectangle.
 bool Intersects(const ShapeOutline& shape, const Rect& rect);
 
-// Reconstructs the closed polygonal boundary loops of the given shape from its
-// monotone chains.
-std::vector<std::vector<Point>> ComputeBoundaryLoops(const ShapeOutline& shape);
-
-// Returns a triangulation of the given shape, as a pair `{vertices,
-// triangles}`, where `triangles` is a list of triples of indices into
-// `vertices`.
-std::pair<std::vector<Point>, std::vector<std::array<uint32_t, 3>>>
-ComputeTriangulation(const ShapeOutline& shape);
-
 // Computes the boolean difference (`shape_a` - `shape_b`) of two non-degenerate
 // (i.e. with no collapsed boundaries) shapes. Here by non-degenerate we mean
 // that the shape has a
 ShapeOutline ComputeSubtraction(const ShapeOutline& shape_a,
                                 const ShapeOutline& shape_b);
-
-// Computes the boolean difference (`segment` - `shape`) of a non-degenerate
-//  segment (i.e. of non-zero length) and returns the result as a list of
-//  sub-segments.
-std::vector<Segment> SubtractSegment(const Segment& segment,
-                                     const ShapeOutline& shape);
 
 }  // namespace ink::geometry_internal
 

@@ -39,6 +39,7 @@ namespace {
 
 using ::absl_testing::IsOk;
 using ::absl_testing::StatusIs;
+using ::testing::AllOf;
 using ::testing::HasSubstr;
 
 static_assert(std::numeric_limits<float>::has_quiet_NaN);
@@ -107,21 +108,21 @@ TEST(BrushPaintTest, BrushPaintSupportsAbslHash) {
   std::string id2 = "bar";
   EXPECT_TRUE(absl::VerifyTypeImplementsAbslHashCorrectly({
       BrushPaint{},
-      BrushPaint{.texture_layers = {BrushPaint::TilingTexture{
-                     .client_texture_id = id1}}},
-      BrushPaint{.texture_layers = {BrushPaint::TilingTexture{
-                     .client_texture_id = id2}}},
-      BrushPaint{.texture_layers =
-                     {BrushPaint::TilingTexture{.client_texture_id = id1},
-                      BrushPaint::TilingTexture{.client_texture_id = id2}}},
-      BrushPaint{.texture_layers = {BrushPaint::StampingTexture{
-                     .client_texture_id = id1}}},
+      BrushPaint{.texture_layers = {
+                     BrushPaint::TilingTexture{.client_texture_id = id1}}},
+      BrushPaint{.texture_layers = {
+                     BrushPaint::TilingTexture{.client_texture_id = id2}}},
+      BrushPaint{.texture_layers = {
+                     BrushPaint::TilingTexture{.client_texture_id = id1},
+                     BrushPaint::TilingTexture{.client_texture_id = id2}}},
+      BrushPaint{.texture_layers = {
+                     BrushPaint::StampingTexture{.client_texture_id = id1}}},
       BrushPaint{.color_functions = {{ColorFunction::OpacityMultiplier{0.5}}}},
       BrushPaint{
           .color_functions = {{ColorFunction::ReplaceColor{Color::Red()}}}},
       BrushPaint{
-          .texture_layers = {BrushPaint::TilingTexture{.client_texture_id =
-                                                           id1}},
+          .texture_layers = {
+              BrushPaint::TilingTexture{.client_texture_id = id1}},
           .color_functions = {{ColorFunction::ReplaceColor{Color::Red()}}}},
       BrushPaint{.self_overlap = BrushPaint::SelfOverlap::kAccumulate},
   }));
@@ -361,19 +362,19 @@ TEST(BrushPaintTest, StringifyBrushPaint) {
       "blend_mode=kModulate}}, self_overlap=kAny}");
   EXPECT_EQ(
       absl::StrCat(BrushPaint{
-          .texture_layers =
-              {BrushPaint::TilingTexture{
-                   .client_texture_id = std::string(kTestTextureId),
-                   .size_unit = BrushPaint::TextureSizeUnit::kBrushSize,
-                   .size = {3, 5},
-                   .offset = {2, 0.2},
-                   .rotation = kQuarterTurn,
-                   .blend_mode = BrushPaint::BlendMode::kSrcIn},
-               BrushPaint::TilingTexture{
-                   .client_texture_id = std::string(kTestTextureId),
-                   .size_unit = BrushPaint::TextureSizeUnit::kStrokeCoordinates,
-                   .size = {1, 4},
-                   .blend_mode = BrushPaint::BlendMode::kDstIn}}}),
+          .texture_layers = {
+              BrushPaint::TilingTexture{
+                  .client_texture_id = std::string(kTestTextureId),
+                  .size_unit = BrushPaint::TextureSizeUnit::kBrushSize,
+                  .size = {3, 5},
+                  .offset = {2, 0.2},
+                  .rotation = kQuarterTurn,
+                  .blend_mode = BrushPaint::BlendMode::kSrcIn},
+              BrushPaint::TilingTexture{
+                  .client_texture_id = std::string(kTestTextureId),
+                  .size_unit = BrushPaint::TextureSizeUnit::kStrokeCoordinates,
+                  .size = {1, 4},
+                  .blend_mode = BrushPaint::BlendMode::kDstIn}}}),
       "BrushPaint{texture_layers={"
       "TilingTexture{client_texture_id=test-texture, "
       "origin=kStrokeSpaceOrigin, size_unit=kBrushSize, "
@@ -585,7 +586,16 @@ TEST(BrushPaintTest, MismatchedTextureMappings) {
                    BrushPaint::StampingTexture{
                        .client_texture_id = std::string(kTestTextureId)}}}),
               StatusIs(absl::StatusCode::kInvalidArgument,
-                       HasSubstr("must use the same mapping mode")));
+                       AllOf(HasSubstr("must use the same mapping mode"),
+                             HasSubstr("BrushCoat"))));
+  EXPECT_THAT(brush_internal::ValidateBrushPaint(BrushPaint{
+                  {BrushPaint::StampingTexture{.client_texture_id =
+                                                   std::string(kTestTextureId)},
+                   BrushPaint::TilingTexture{
+                       .client_texture_id = std::string(kTestTextureId)}}}),
+              StatusIs(absl::StatusCode::kInvalidArgument,
+                       AllOf(HasSubstr("must use the same mapping mode"),
+                             HasSubstr("BrushCoat"))));
 }
 
 TEST(BrushPaintTest, MismatchedAnimationFrames) {

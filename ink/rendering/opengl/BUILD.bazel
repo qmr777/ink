@@ -1,0 +1,272 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#      http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+load("@bazel_skylib//rules:build_test.bzl", "build_test")
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+load("@rules_cc//cc:cc_test.bzl", "cc_test")
+
+package(
+    default_visibility = ["//ink:__subpackages__"],
+)
+
+filegroup(
+    name = "cinterop_headers",
+    srcs = glob(["*_native.h"]),
+)
+
+cc_library(
+    name = "cinterop",
+    deps = [
+        ":opengl_renderer_native",
+    ],
+)
+
+cc_library(
+    name = "jni",
+    tags = ["keep_dep"],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":opengl_renderer_jni",
+    ],
+)
+
+genrule(
+    name = "stroke_shader_glsl_vertex_string",
+    srcs = ["//ink/rendering/webgpu:StrokeShader_vertex.glsl"],
+    outs = ["StrokeShader_vertex.glsl.string"],
+    cmd = """printf 'R"glsl(' > $@ && cat $(SRCS) >> $@ && printf ')glsl"\\n' >> $@""",
+)
+
+genrule(
+    name = "stroke_shader_glsl_fragment_string",
+    srcs = ["//ink/rendering/webgpu:StrokeShader_fragment.glsl"],
+    outs = ["StrokeShader_fragment.glsl.string"],
+    cmd = """printf 'R"glsl(' > $@ && cat $(SRCS) >> $@ && printf ')glsl"\\n' >> $@""",
+)
+
+cc_library(
+    name = "embedded_shaders",
+    hdrs = ["embedded_shaders.h"],
+    textual_hdrs = [
+        ":stroke_shader_glsl_fragment_string",
+        ":stroke_shader_glsl_vertex_string",
+    ],
+)
+
+cc_library(
+    name = "gl_functions",
+    srcs = ["gl_functions.cc"],
+    hdrs = ["gl_functions.h"],
+    deps = [
+        "@abseil-cpp//absl/base:nullability",
+        "@abseil-cpp//absl/status",
+        "@abseil-cpp//absl/status:statusor",
+        "@abseil-cpp//absl/strings",
+        "@abseil-cpp//absl/strings:string_view",
+    ],
+)
+
+cc_library(
+    name = "scoped_gl_state",
+    srcs = ["scoped_gl_state.cc"],
+    hdrs = ["scoped_gl_state.h"],
+    deps = [
+        ":gl_functions",
+        "@abseil-cpp//absl/log:absl_check",
+        "@abseil-cpp//absl/status",
+        "@abseil-cpp//absl/status:status_macros",
+        "@abseil-cpp//absl/status:statusor",
+        "@abseil-cpp//absl/strings",
+        "@abseil-cpp//absl/types:span",
+    ],
+)
+
+cc_library(
+    name = "opengl_texture_store",
+    srcs = ["opengl_texture_store.cc"],
+    hdrs = ["opengl_texture_store.h"],
+    deps = [
+        "//ink/color:color_space",
+        "@abseil-cpp//absl/container:flat_hash_map",
+        "@abseil-cpp//absl/strings:string_view",
+        "@abseil-cpp//absl/types:span",
+    ],
+)
+
+cc_library(
+    name = "shader_uniforms",
+    srcs = ["shader_uniforms.cc"],
+    hdrs = ["shader_uniforms.h"],
+    deps = [
+        ":gl_functions",
+        "//ink/brush:brush_paint",
+    ],
+)
+
+cc_library(
+    name = "gl_pipeline_resources",
+    srcs = ["gl_pipeline_resources.cc"],
+    hdrs = ["gl_pipeline_resources.h"],
+    deps = [
+        ":embedded_shaders",
+        ":gl_functions",
+        ":scoped_gl_state",
+        "//ink/geometry:mesh",
+        "//ink/rendering/common:stroke_attribute_helpers",
+        "//ink/rendering/common:wgsl_shader_helpers",
+        "@abseil-cpp//absl/base:core_headers",
+        "@abseil-cpp//absl/container:flat_hash_map",
+        "@abseil-cpp//absl/status",
+        "@abseil-cpp//absl/status:status_macros",
+        "@abseil-cpp//absl/status:statusor",
+        "@abseil-cpp//absl/strings",
+        "@abseil-cpp//absl/synchronization",
+        "@abseil-cpp//absl/types:span",
+    ],
+)
+
+cc_library(
+    name = "opengl_renderer",
+    srcs = ["opengl_renderer.cc"],
+    hdrs = ["opengl_renderer.h"],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":gl_functions",
+        ":gl_pipeline_resources",
+        ":opengl_texture_store",
+        ":scoped_gl_state",
+        ":shader_uniforms",
+        "//ink/brush",
+        "//ink/brush:brush_coat",
+        "//ink/brush:brush_paint",
+        "//ink/color",
+        "//ink/geometry:affine_transform",
+        "//ink/geometry:mesh",
+        "//ink/geometry:mesh_format",
+        "//ink/geometry:mutable_mesh",
+        "//ink/geometry:partitioned_mesh",
+        "//ink/geometry:point",
+        "//ink/rendering/common:stroke_attribute_helpers",
+        "//ink/rendering/common:wgsl_shader_helpers",
+        "//ink/strokes:in_progress_stroke",
+        "//ink/strokes:stroke",
+        "//ink/strokes:stroke_paint_animation_clock",
+        "//ink/strokes/input:stroke_input_batch",
+        "//ink/strokes/internal:stroke_vertex",
+        "@abseil-cpp//absl/base:nullability",
+        "@abseil-cpp//absl/container:flat_hash_map",
+        "@abseil-cpp//absl/log:absl_log",
+        "@abseil-cpp//absl/status",
+        "@abseil-cpp//absl/status:status_macros",
+        "@abseil-cpp//absl/status:statusor",
+        "@abseil-cpp//absl/strings",
+        "@abseil-cpp//absl/strings:string_view",
+        "@abseil-cpp//absl/time",
+        "@abseil-cpp//absl/types:span",
+    ],
+)
+
+cc_library(
+    name = "opengl_renderer_native",
+    srcs = ["opengl_renderer_native.cc"],
+    hdrs = ["opengl_renderer_native.h"],
+    deps = [
+        ":opengl_renderer",
+        ":opengl_texture_store",
+        "//ink/geometry:affine_transform",
+        "//ink/jni/internal:native_object_helper",
+        "//ink/jni/internal:status_native",
+        "//ink/strokes:in_progress_stroke",
+        "//ink/strokes:stroke",
+        "//ink/strokes/internal/jni:in_progress_stroke_native_helper",
+        "@abseil-cpp//absl/status",
+        "@abseil-cpp//absl/status:statusor",
+        "@abseil-cpp//absl/strings:string_view",
+        "@abseil-cpp//absl/time",
+    ],
+)
+
+cc_library(
+    name = "opengl_renderer_jni",
+    srcs = ["opengl_renderer_jni.cc"],
+    tags = ["keep_dep"],
+    deps = [
+        ":opengl_renderer",
+        ":opengl_renderer_native",
+        ":opengl_texture_store",
+        "//ink/jni/internal:jni_defines",
+        "//ink/jni/internal:native_object_helper",
+        "//ink/jni/internal:status_jni_helper",
+        "@abseil-cpp//absl/status",
+        "@abseil-cpp//absl/status:statusor",
+        "@abseil-cpp//absl/strings:string_view",
+    ] + select({
+        "@platforms//os:android": [],
+        "//conditions:default": [
+            "@rules_jni//jni",
+        ],
+    }),
+    alwayslink = 1,
+)
+
+cc_test(
+    name = "gl_functions_test",
+    srcs = ["gl_functions_test.cc"],
+    deps = [
+        ":embedded_shaders",
+        ":gl_functions",
+        "@abseil-cpp//absl/status",
+        "@abseil-cpp//absl/status:status_matchers",
+        "@abseil-cpp//absl/status:statusor",
+        "@googletest//:gtest_main",
+    ],
+)
+
+cc_test(
+    name = "opengl_texture_store_test",
+    srcs = ["opengl_texture_store_test.cc"],
+    deps = [
+        ":opengl_texture_store",
+        "@abseil-cpp//absl/strings:string_view",
+        "@googletest//:gtest_main",
+    ],
+)
+
+cc_test(
+    name = "shader_uniforms_test",
+    srcs = ["shader_uniforms_test.cc"],
+    deps = [
+        ":gl_functions",
+        ":shader_uniforms",
+        "//ink/brush:brush_paint",
+        "@googletest//:gtest_main",
+    ],
+)
+
+build_test(
+    name = "opengl_build_test",
+    targets = [
+        ":cinterop",
+        ":embedded_shaders",
+        ":gl_functions",
+        ":gl_pipeline_resources",
+        ":jni",
+        ":opengl_renderer",
+        ":opengl_renderer_jni",
+        ":opengl_renderer_native",
+        ":opengl_texture_store",
+        ":scoped_gl_state",
+        ":shader_uniforms",
+    ],
+)

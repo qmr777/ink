@@ -32,15 +32,26 @@ cc_library(
     ],
 )
 
+# MSL 2.3 is supported as of iOS 14.0, matching the minimum version supported by
+# Compose Multiplatform (1.11.1). Vertex and fragment entry points are built as
+# separate Metal libraries because Tint's MSL backend only generates one entry
+# point at a time with external linkage on helper functions (both user-defined
+# WGSL helpers and generated polyfills such as `tint_div_u32`), which otherwise
+# collide when linking both stages into a single `.metallib`.
+_METAL_SHADER_COPTS = ["-std=ios-metal2.3"]
+
 apple_metal_library(
-    name = "INKMetalShaders",
-    srcs = [
-        "//ink/rendering/webgpu:StrokeShader_fragment.metal",
-        "//ink/rendering/webgpu:StrokeShader_vertex.metal",
-    ],
-    # MSL 2.3 is supported as of iOS 14.0. Choosing that version because it is the minimum version
-    # supported by the latest version of Compose Multiplatform (1.11.1)
-    copts = ["-std=ios-metal2.3"],
+    name = "INKMetalVertexShader",
+    srcs = ["//ink/rendering/webgpu:StrokeShader_vertex.metal"],
+    copts = _METAL_SHADER_COPTS,
+    target_compatible_with = ["@platforms//os:ios"],
+    visibility = ["//visibility:private"],
+)
+
+apple_metal_library(
+    name = "INKMetalFragmentShader",
+    srcs = ["//ink/rendering/webgpu:StrokeShader_fragment.metal"],
+    copts = _METAL_SHADER_COPTS,
     target_compatible_with = ["@platforms//os:ios"],
     visibility = ["//visibility:private"],
 )
@@ -51,9 +62,18 @@ cc_binary(
 )
 
 genrule(
-    name = "ink_metal_shaders_bytes",
-    srcs = [":INKMetalShaders"],
-    outs = ["ink_metal_shaders.bytes"],
+    name = "ink_metal_vertex_shader_bytes",
+    srcs = [":INKMetalVertexShader"],
+    outs = ["ink_metal_vertex_shader.bytes"],
+    cmd = "$(execpath :input_to_bytes) < $(SRCS) > $@",
+    target_compatible_with = ["@platforms//os:ios"],
+    tools = [":input_to_bytes"],
+)
+
+genrule(
+    name = "ink_metal_fragment_shader_bytes",
+    srcs = [":INKMetalFragmentShader"],
+    outs = ["ink_metal_fragment_shader.bytes"],
     cmd = "$(execpath :input_to_bytes) < $(SRCS) > $@",
     target_compatible_with = ["@platforms//os:ios"],
     tools = [":input_to_bytes"],
@@ -63,7 +83,10 @@ cc_library(
     name = "embedded_shaders",
     hdrs = ["embedded_shaders.h"],
     target_compatible_with = ["@platforms//os:ios"],
-    textual_hdrs = [":ink_metal_shaders.bytes"],
+    textual_hdrs = [
+        ":ink_metal_fragment_shader.bytes",
+        ":ink_metal_vertex_shader.bytes",
+    ],
 )
 
 objc_library(
@@ -97,8 +120,10 @@ objc_library(
         "//third_party/apple_frameworks:UIKit",
         "@abseil-cpp//absl/base:nullability",
         "@abseil-cpp//absl/status",
+        "@abseil-cpp//absl/status:status_macros",
         "@abseil-cpp//absl/status:statusor",
         "@abseil-cpp//absl/strings",
+        "@abseil-cpp//absl/types:span",
     ],
 )
 
@@ -113,7 +138,6 @@ cc_library(
         "//ink/brush:brush_coat",
         "//ink/brush:brush_paint",
         "//ink/brush:color_function",
-        "//ink/brush:stock_brushes",
         "//ink/color",
         "//ink/color:color_space",
         "//ink/geometry:mesh",
@@ -128,8 +152,8 @@ cc_library(
         "//ink/strokes/input:stroke_input",
         "//ink/strokes/input:stroke_input_batch",
         "//ink/strokes/internal:stroke_vertex",
-        "//ink/types:duration",
         "@abseil-cpp//absl/base:nullability",
+        "@abseil-cpp//absl/container:inlined_vector",
         "@abseil-cpp//absl/log:absl_check",
         "@abseil-cpp//absl/log:absl_log",
         "@abseil-cpp//absl/status",
@@ -148,10 +172,11 @@ cc_library(
     deps = [
         ":metal_renderer",
         ":metal_renderer_objc_helper",
+        "//ink/jni/internal:native_object_helper",
+        "//ink/jni/internal:status_native",
         "//ink/strokes:in_progress_stroke",
         "//ink/strokes:stroke",
         "//ink/strokes/internal/jni:in_progress_stroke_native_helper",
-        "//ink/strokes/internal/jni:stroke_native_helper",
         "@abseil-cpp//absl/status:statusor",
         "@abseil-cpp//absl/time",
     ],

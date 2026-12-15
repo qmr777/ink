@@ -154,13 +154,19 @@ Color Color::ScaledToGamut() const {
   const float max_val =
       std::max(copy.rgba_[kChannelRed],
                std::max(copy.rgba_[kChannelGreen], copy.rgba_[kChannelBlue]));
-  if (max_val > 1.0f) {
+  // Negative values (including -inf) were clamped to 0 above, and Color's
+  // invariant forbids NaN channels, so any non-finite value here is +inf.
+  if (std::isinf(max_val)) {
+    for (int i = 0; i < kNumChannelsColorOnly; ++i) {
+      copy.rgba_[i] = std::isinf(copy.rgba_[i]) ? 1.0f : 0.0f;
+    }
+  } else if (max_val > 1.0f) {
     for (int i = 0; i < kNumChannelsColorOnly; ++i) {
       copy.rgba_[i] = copy.rgba_[i] / max_val;
     }
   }
 
-  return copy;
+  return Color(copy.rgba_, color_space_);
 }
 
 Color Color::InColorSpace(ColorSpace target) const {
@@ -279,7 +285,7 @@ Color Color::FromOklab(Color::OklabFloat oklab, ColorSpace color_space) {
       .InColorSpace(color_space);
 }
 // LINT.ThenChange(
-//   ../rendering/skia/common_internal/sksl_fragment_shader_helper_functions.h:oklab_transform,
+//   ../rendering/skia/common_internal/sksl_common_shader_helper_functions.h:oklab_transform,
 //   ../rendering/webgpu/StrokeShader.wgsl:oklab_transform,
 // )
 

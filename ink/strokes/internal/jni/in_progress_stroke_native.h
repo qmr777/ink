@@ -18,33 +18,13 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "ink/geometry/internal/jni/geometry_types_native.h"
+#include "ink/jni/internal/status_native.h"
+#include "ink/strokes/internal/jni/strokes_types_native.h"
+
 #ifdef __cplusplus
 extern "C" {
 #endif
-
-typedef struct {
-  int tool_type_int;
-  float x;
-  float y;
-  int64_t elapsed_time_millis;
-  float stroke_unit_length_cm;
-  float pressure;
-  float tilt_radians;
-  float orientation_radians;
-  float barrel_twist_radians;
-} InProgressStrokeNative_Input;
-
-typedef struct {
-  float x;
-  float y;
-} InProgressStrokeNative_Vec;
-
-typedef struct {
-  float min_x;
-  float min_y;
-  float max_x;
-  float max_y;
-} InProgressStrokeNative_Box;
 
 // Construct a native InProgressStroke and return a pointer to it as a long.
 int64_t InProgressStrokeNative_create();
@@ -59,14 +39,14 @@ void InProgressStrokeNative_start(int64_t native_pointer,
                                   float base_animation_phase);
 
 bool InProgressStrokeNative_enqueueInputs(
-    void* jni_env_pass_through, int64_t native_pointer,
+    void* throw_from_status_pass_through, int64_t native_pointer,
     int64_t real_inputs_pointer, int64_t predicted_inputs_pointer,
-    void (*throw_from_status_callback)(void* jni_env, const void* status));
+    StatusNativeThrowFromStatusFn throw_from_status_callback);
 
 bool InProgressStrokeNative_updateShape(
-    void* jni_env_pass_through, int64_t native_pointer,
+    void* throw_from_status_pass_through, int64_t native_pointer,
     int64_t j_current_elapsed_time_millis,
-    void (*throw_from_status_callback)(void* jni_env, const void* status));
+    StatusNativeThrowFromStatusFn throw_from_status_callback);
 
 void InProgressStrokeNative_finishInput(int64_t native_pointer);
 
@@ -90,7 +70,7 @@ void InProgressStrokeNative_populateInputs(
     int64_t native_pointer, int64_t mutable_stroke_input_batch_pointer,
     int from, int to);
 
-InProgressStrokeNative_Input InProgressStrokeNative_getInput(
+StrokesNative_StrokeInput InProgressStrokeNative_getInput(
     int64_t native_pointer, int index);
 
 float InProgressStrokeNative_getBasePaintAnimationPhase(int64_t native_pointer);
@@ -102,13 +82,13 @@ bool InProgressStrokeNative_hasMeshBounds(int64_t native_pointer,
 
 // Cannot be called unless InProgressStrokeNative_hasMeshBounds is true for that
 // coat index.
-InProgressStrokeNative_Box InProgressStrokeNative_getMeshBounds(
-    int64_t native_pointer, int coat_index);
+GeometryNative_Box InProgressStrokeNative_getMeshBounds(int64_t native_pointer,
+                                                        int coat_index);
 
 bool InProgressStrokeNative_hasUpdatedRegion(int64_t native_pointer);
 
 // Cannot be called unless hasUpdateRegion is true.
-InProgressStrokeNative_Box InProgressStrokeNative_getUpdatedRegion(
+GeometryNative_Box InProgressStrokeNative_getUpdatedRegion(
     int64_t native_pointer);
 
 void InProgressStrokeNative_resetUpdatedRegion(int64_t native_pointer);
@@ -120,13 +100,14 @@ int InProgressStrokeNative_getOutlineVertexCount(int64_t native_pointer,
                                                  int coat_index,
                                                  int outline_index);
 
-InProgressStrokeNative_Vec InProgressStrokeNative_getOutlinePosition(
+GeometryNative_Vec InProgressStrokeNative_getOutlinePosition(
     int64_t native_pointer, int coat_index, int outline_index,
     int outline_vertex_index);
 
-InProgressStrokeNative_Vec InProgressStrokeNative_getPosition(
-    int64_t native_pointer, int coat_index, int partition_index,
-    int vertex_index);
+GeometryNative_Vec InProgressStrokeNative_getPosition(int64_t native_pointer,
+                                                      int coat_index,
+                                                      int partition_index,
+                                                      int vertex_index);
 
 int InProgressStrokeNative_getMeshPartitionCount(int64_t native_pointer,
                                                  int coat_index);

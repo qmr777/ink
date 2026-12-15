@@ -26,48 +26,24 @@
 // explanation on the logic in this file, see the comments in the Skia shader
 // files listed above, as those comments are not duplicated here.
 
-// The varyings passed from the vertex shader to the fragment shader.
-//
-// Grouped into 16 byte chunks, as some rendering backends copy varyings data in
-// 16-byte increments.
+// The varyings passed from the vertex shader to the fragment shader, packed
+// into 4-component inter-stage `@location` slots where possible.
 struct VertexOut {
-  // ===========================================================================
-  // 16 bytes each
-  // ===========================================================================
   @builtin(position) position: vec4<f32>,
   @location(0) color: vec4<f32>,
-
-  // ===========================================================================
-  // 16 bytes total
-  // ===========================================================================
-  // Separate from `position`, since that is in clip space, but we need the
-  // position in stroke coordinates for texture mapping.
-  @location(1) positionInStrokeCoords: vec2<f32>,
-  // Note that this is not the same as the `textureCoords` varying in the
-  // Skia shaders. The Skia shaders branch on the texture mapping mode in the
-  // vertex shader because its fragment shader isn't responsible for texture
-  // sampling, so its `textureCoords` varying may contain either the `surfaceUV`
-  // vertex data (in normalized texture coordinates) or the vertex position (in
-  // stroke coordinates). But in WGSL, the fragment shader is responsible for
-  // texture sampling, so we always use normalized texture coordinates here, and
-  // branch on the texture mapping mode in the fragment shader.
-  @location(2) surfaceUV: vec2<f32>,
-
-  // ===========================================================================
-  // ********* Only 12 bytes used, padding added to make 16 bytes total ********
-  // ===========================================================================
-  // If anti-aliasing is enabled according to isAAEnabled() below, the following
-  // values are valid.
-  @location(3) aaPixelsPerDimension: vec2<f32>,
-  @location(4) particleAnimationOffset: f32,
-  // Padding to make the struct 16-byte aligned.
-  @location(5) unusedPadding: f32,
-
-  // ===========================================================================
-  // 16 bytes each
-  // ===========================================================================
-  @location(6) aaNormalizedToEdgeLRFB: vec4<f32>,
-  @location(7) aaOutsetPixelsLRFB: vec4<f32>,
+  // `.xy` is position in stroke coordinates (separate from clip-space
+  // `position`, needed for tiling texture mapping).
+  // `.zw` is normalized `surfaceUV`. Unlike the Skia shaders (which branch on
+  // texture mapping mode in the vertex shader because their fragment shader
+  // doesn't sample textures), WGSL samples textures in `fragmentMain` and
+  // selects between `.xy` and `.zw` there.
+  @location(1) positionInStrokeCoordsAndSurfaceUV: vec4<f32>,
+  // `.xy` is `aaPixelsPerDimension` (valid when AA is enabled); `.z` is
+  // `particleAnimationOffset`.
+  @location(2) aaPixelsPerDimensionAndAnimOffset: vec3<f32>,
+  // Valid when anti-aliasing is enabled according to `aaEnabled`.
+  @location(3) aaNormalizedToEdgeLRFB: vec4<f32>,
+  @location(4) aaOutsetPixelsLRFB: vec4<f32>,
 }
 
 // LINT.IfChange(texture_layer)
@@ -102,13 +78,19 @@ struct TextureLayer {
   padding1: u32,
   padding2: u32,
 };
-// LINT.ThenChange(../metal/metal_renderer.h:texture_layer, webgpu_renderer.h:texture_layer)
+// LINT.ThenChange(
+//   ../common/wgsl_shader_helpers.h:texture_layer,
+//   ../metal/metal_renderer.h:texture_layer,
+//   webgpu_renderer.h:texture_layer
+// )
 
 // LINT.IfChange(max_texture_layers)
 const MAX_TEXTURE_LAYERS = 4u;
 // LINT.ThenChange(
 //   :texture_layer_bindings,
+//   ../common/wgsl_shader_helpers.h:max_texture_layers,
 //   ../metal/metal_renderer.h:max_texture_layers,
+//   ../opengl/scoped_gl_state.h:max_texture_layers,
 //   webgpu_renderer.h:max_texture_layers,
 //   ../../brush/brush_paint.cc:max_texture_layers
 // )
@@ -122,8 +104,10 @@ struct Uniforms {
   // ===========================================================================
   // 16 byte multiples each
   // ===========================================================================
-  objectToCanvasTransform: mat4x4<f32>,
-  projectionTransform: mat4x4<f32>,
+  objectToNdcTransform: mat4x4<f32>,
+  // Column-major upper-left 2x2 of the affine object-to-canvas transform:
+  // (m00, m01, m10, m11).
+  objectToCanvasLinear: vec4<f32>,
 
   // ===========================================================================
   // 16 bytes each
@@ -161,10 +145,14 @@ struct Uniforms {
   lastInputPos: vec2<f32>,
 
   // ===========================================================================
-  // ********* Only 4 bytes used, padding added to make 16 bytes total *********
+  // ********* Only 8 bytes used, padding added to make 16 bytes total *********
   // ===========================================================================
   paintAnimationProgress: f32,
-  padding0: u32,
+  // Non-zero when rendering to a non-sRGB framebuffer (e.g., an OpenGL ES 3.0+
+  // `GL_RGBA8` default surface) so the fragment shader applies linear-to-sRGB
+  // encoding before output. Zero for sRGB render targets (WebGPU, Metal, and
+  // OpenGL `GL_SRGB8_ALPHA8` framebuffers).
+  encodeOutputAsSrgb: u32,
   padding1: u32,
   padding2: u32,
 
@@ -173,7 +161,11 @@ struct Uniforms {
   // ===========================================================================
   layers: array<TextureLayer, MAX_TEXTURE_LAYERS>,
 }
-// LINT.ThenChange(../metal/metal_renderer.h:uniforms, webgpu_renderer.h:uniforms)
+// LINT.ThenChange(
+//   ../common/wgsl_shader_helpers.h:uniforms,
+//   ../metal/metal_renderer.h:uniforms,
+//   webgpu_renderer.h:uniforms
+// )
 
 @group(0) @binding(0) var<uniform> uniforms: Uniforms;
 @group(0) @binding(1) var<storage, read> vertices: array<f32>;
@@ -188,31 +180,25 @@ struct Uniforms {
 @group(0) @binding(9) var sampler3: sampler;
 // LINT.ThenChange(:max_texture_layers)
 
-// LINT.IfChange(texture_origins)
 const TEXTURE_ORIGIN_STROKE_SPACE_ORIGIN: u32 = 0u;
 const TEXTURE_ORIGIN_FIRST_STROKE_INPUT: u32 = 1u;
 const TEXTURE_ORIGIN_LAST_STROKE_INPUT: u32 = 2u;
-// LINT.ThenChange(../../ios/brush/INKTextureLayer.h:texture_origins)
 
-// LINT.IfChange(texture_size_units)
 const TEXTURE_SIZE_UNIT_BRUSH_SIZE: u32 = 0u;
 const TEXTURE_SIZE_UNIT_STROKE_COORDINATES: u32 = 1u;
-// LINT.ThenChange(../../ios/brush/INKTextureLayer.h:texture_size_units)
 
 // LINT.IfChange(texture_mapping_modes)
 const TEXTURE_MAPPING_MODE_TILING: u32 = 0u;
 const TEXTURE_MAPPING_MODE_STAMPING: u32 = 1u;
 // LINT.ThenChange(
+//   ../common/wgsl_shader_helpers.cc:texture_mapping_modes,
 //   ../metal/metal_renderer.cc:texture_mapping_modes,
 //   webgpu_renderer.cc:texture_mapping_modes
 // )
 
-// LINT.IfChange(animation_repeat_mode)
 const ANIMATION_REPEAT_MODE_RESTART: u32 = 0u;
 const ANIMATION_REPEAT_MODE_REVERSE: u32 = 1u;
-// LINT.ThenChange(../../ios/brush/INKTextureLayer.h:animation_repeat_mode)
 
-// LINT.IfChange(blend_modes)
 const BLEND_MODE_MODULATE: u32 = 0u;
 const BLEND_MODE_DST_IN: u32 = 1u;
 const BLEND_MODE_DST_OUT: u32 = 2u;
@@ -227,49 +213,52 @@ const BLEND_MODE_DST_ATOP: u32 = 10u;
 const BLEND_MODE_XOR: u32 = 11u;
 
 fn blend(src: vec4<f32>, dst: vec4<f32>, mode: u32) -> vec4<f32> {
+  // Assign and return after the switch so Tint's MSL SwitchReturn workaround
+  // does not guard every arm with a volatile zero check.
+  var result: vec4<f32>;
   switch (mode) {
     case BLEND_MODE_MODULATE: {
-      return src * dst;
+      result = src * dst;
     }
     case BLEND_MODE_DST_IN: {
-      return dst * src.a;
+      result = dst * src.a;
     }
     case BLEND_MODE_DST_OUT: {
-      return dst * (1.0 - src.a);
+      result = dst * (1.0 - src.a);
     }
     case BLEND_MODE_SRC_ATOP: {
-      return src * dst.a + dst * (1.0 - src.a);
+      result = src * dst.a + dst * (1.0 - src.a);
     }
     case BLEND_MODE_SRC_IN: {
-      return src * dst.a;
+      result = src * dst.a;
     }
     case BLEND_MODE_SRC_OVER: {
-      return src + dst * (1.0 - src.a);
+      result = src + dst * (1.0 - src.a);
     }
     case BLEND_MODE_DST_OVER: {
-      return dst + src * (1.0 - dst.a);
+      result = dst + src * (1.0 - dst.a);
     }
     case BLEND_MODE_SRC: {
-      return src;
+      result = src;
     }
     case BLEND_MODE_DST: {
-      return dst;
+      result = dst;
     }
     case BLEND_MODE_SRC_OUT: {
-      return src * (1.0 - dst.a);
+      result = src * (1.0 - dst.a);
     }
     case BLEND_MODE_DST_ATOP: {
-      return dst * src.a + src * (1.0 - dst.a);
+      result = dst * src.a + src * (1.0 - dst.a);
     }
     case BLEND_MODE_XOR: {
-      return src * (1.0 - dst.a) + dst * (1.0 - src.a);
+      result = src * (1.0 - dst.a) + dst * (1.0 - src.a);
     }
     default: {
-      return src;
+      result = src;
     }
   }
+  return result;
 }
-// LINT.ThenChange(../../ios/brush/INKTextureLayer.h:blend_modes)
 
 // LINT.IfChange(apply_opacity_shift)
 fn applyOpacityShift(opacityShift: f32, baseOpacity: f32) -> f32 {
@@ -296,10 +285,13 @@ fn unpackSurfaceUvAndPaintAnimationOffset(packedValue0To255: vec4<f32>) -> vec3<
       (16.0 * packedValue0To255.x + floor(packedValue0To255.y / 16.0)),
       (4096.0 * fract(packedValue0To255.y / 16.0) + packedValue0To255.z)
     ) / 4095.0,
-    packedValue0To255.w / 255.0
+    packedValue0To255.w / 240.0
   );
 }
-// LINT.ThenChange(../skia/common_internal/sksl_vertex_shader_helper_functions.h:surface_uv_unpacking)
+// LINT.ThenChange(
+//     ../skia/common_internal/sksl_vertex_shader_helper_functions.h:surface_uv_unpacking,
+//     ../skia/common_internal/sksl_vertex_shader_helper_functions.h:anim_unpacking,
+//     ../../strokes/internal/stroke_vertex.h:anim_packing)
 
 // LINT.IfChange(calculate_animation_frame_index)
 fn calculateAnimationRestartModeFrameIndex(progress: f32,
@@ -339,9 +331,13 @@ fn calculateStampingTextureUv(surfaceUv: vec2<f32>,
   }
   let numRows = f32(numTextureAnimationRows);
   let numColumns = f32(numTextureAnimationColumns);
-  let frameRowFractional = frameIndex / numColumns;
-  let frameRow = floor(frameRowFractional);
-  let frameColumn = floor(fract(frameRowFractional) * numColumns);
+  let frameRow = floor(frameIndex / numColumns);
+  // Keep `floor()` (and avoid `u32` division, whose `tint_div_u32` helper
+  // collides when linking separately translated Metal stages) so Metal's
+  // default fast-math does not reassociate
+  // `surfaceUv.x + (frameIndex - frameRow * numColumns)` and drop `surfaceUv.x`
+  // mantissa precision at higher frame indices.
+  let frameColumn = floor(frameIndex - frameRow * numColumns + 0.5);
   return (surfaceUv + vec2<f32>(frameColumn, frameRow)) /
          vec2<f32>(numColumns, numRows);
 }
@@ -379,14 +375,14 @@ fn unpackHCLColorShift(packedValue0To255: vec4<f32>) -> vec3<f32> {
 
 // LINT.IfChange(oklab_transform)
 fn convertOklabToLinearSrgb(oklabUnpremul: vec4<f32>) -> vec4<f32> {
-  var lab = oklabUnpremul.xyz;
+  let lab = oklabUnpremul.xyz;
 
-  var lms_cbrt = vec3<f32>(
+  let lms_cbrt = vec3<f32>(
     dot(lab, vec3<f32>(1.0,  0.3963377774,  0.2158037573)),
     dot(lab, vec3<f32>(1.0, -0.1055613458, -0.0638541728)),
     dot(lab, vec3<f32>(1.0, -0.0894841775, -1.2914855480))
   );
-  var lms = lms_cbrt * lms_cbrt * lms_cbrt;
+  let lms = lms_cbrt * lms_cbrt * lms_cbrt;
 
   return vec4<f32>(
     dot(lms, vec3<f32>( 4.0767416621, -3.3077115913,  0.2309699292)),
@@ -397,7 +393,7 @@ fn convertOklabToLinearSrgb(oklabUnpremul: vec4<f32>) -> vec4<f32> {
 }
 // LINT.ThenChange(
 //     ../../color/color.cc:oklab_transform,
-//     ../skia/common_internal/sksl_fragment_shader_helper_functions.h:oklab_transform,
+//     ../skia/common_internal/sksl_common_shader_helper_functions.h:oklab_transform,
 // )
 
 // LINT.IfChange(apply_hcl_and_opacity_shift)
@@ -407,11 +403,11 @@ fn applyHCLAndOpacityShift(hclShift: vec3<f32>,
   var L = oklabUnpremul.x;
   var ab = oklabUnpremul.yz;
 
-  var hueOffsetRadians = hclShift.x * radians(360.0);
-  var hueOffsetSin = sin(hueOffsetRadians);
-  var hueOffsetCos = cos(hueOffsetRadians);
-  var chromaMultiplier = hclShift.y + 1.0;
-  var lightnessOffset = hclShift.z;
+  let hueOffsetRadians = hclShift.x * radians(360.0);
+  let hueOffsetSin = sin(hueOffsetRadians);
+  let hueOffsetCos = cos(hueOffsetRadians);
+  let chromaMultiplier = hclShift.y + 1.0;
+  let lightnessOffset = hclShift.z;
 
   ab = mat2x2f(hueOffsetCos, hueOffsetSin, -hueOffsetSin, hueOffsetCos) * ab;
   ab *= chromaMultiplier;
@@ -463,15 +459,14 @@ fn calculateAntialiasingAndPositionOutset(
 
   let pixelOutsetTarget =
     targetAntialiasingPixelOutset((*pixelsPerDimension).x);
-  let outsetTargets =
-    vec2<f32>(pixelOutsetTarget) /
-    max(vec2<f32>(0.000001), *pixelsPerDimension);
-  var outsets = min(outsetTargets, decodeMargins(labels));
-  outsets.x = mix(outsetTargets.x, outsets.x,
-                  saturate(4.0 * (*pixelsPerDimension).x - 1.0));
+  let clampedPixels = max(vec2<f32>(0.000001), *pixelsPerDimension);
+  var outsetPixels = min(vec2<f32>(pixelOutsetTarget),
+                         decodeMargins(labels) * clampedPixels);
+  outsetPixels.x = mix(pixelOutsetTarget, outsetPixels.x,
+                       saturate(4.0 * (*pixelsPerDimension).x - 1.0));
   let fromEdge = vec4<f32>(1.0) - *normalizedToEdgeLRFB;
-  *outsetPixelsLRFB =
-    pixelOutsetTarget * fromEdge * (outsets / outsetTargets).xxyy;
+  *outsetPixelsLRFB = fromEdge * outsetPixels.xxyy;
+  let outsets = outsetPixels / clampedPixels;
 
   let sideOutset = sign(labels.x) * outsets.x * sideDerivative;
   let forwardOutset = sign(labels.y) * outsets.y * forwardDerivative;
@@ -487,23 +482,18 @@ fn calculateAntialiasingAndPositionOutset(
 fn targetAntialiasingPixelOutset(widthInPixels: f32) -> f32 {
   return mix(0.5, 0.707107, saturate(2.0 * (widthInPixels - 0.5)));
 }
-
-// Duplicate of the above function, but with a different name, so that we can
-// use it in the fragment shader without causing a redefinition error.
-fn targetAntialiasingPixelOutsetFrag(widthInPixels: f32) -> f32 {
-  return mix(0.5, 0.707107, saturate(2.0 * (widthInPixels - 0.5)));
-}
-// LINT.ThenChange(../skia/common_internal/sksl_common_shader_helper_functions.h:target_antialiasing_pixel_outset_frag)
+// LINT.ThenChange(../skia/common_internal/sksl_common_shader_helper_functions.h:target_antialiasing_pixel_outset)
 
 // LINT.IfChange(simulated_pixel_coverage)
 fn simulatedPixelCoverage(pixelsPerDimension: vec2<f32>,
                           normalizedToEdgeLRFB: vec4<f32>,
                           outsetPixelsLRFB: vec4<f32>) -> f32 {
-  let targetOutset = targetAntialiasingPixelOutsetFrag(pixelsPerDimension.x);
+  let targetOutset = targetAntialiasingPixelOutset(pixelsPerDimension.x);
   let fromEdge = vec4<f32>(1.0) - normalizedToEdgeLRFB;
   let outset = min(outsetPixelsLRFB / max(fromEdge, vec4<f32>(0.000001)), vec4<f32>(targetOutset));
   let adjustedPixels = pixelsPerDimension + outset.xz + outset.yw;
-  let pixelsToEdge = saturate((adjustedPixels.xxyy * normalizedToEdgeLRFB) / (2.0 * targetOutset));
+  let invEdgeWidth = 0.5 / targetOutset;
+  let pixelsToEdge = saturate((adjustedPixels.xxyy * normalizedToEdgeLRFB) * invEdgeWidth);
   let isInterior = step(vec2<f32>(1.9999), normalizedToEdgeLRFB.xz + normalizedToEdgeLRFB.yw);
   let coverage = mix(
     max(
@@ -536,9 +526,96 @@ fn ubyte4AsF32To4xF32In0To255(ubyte4AsF32: f32) -> vec4<f32> {
   return vec4<f32>(ubyte4As4xU8);
 }
 
-@vertex
-fn vertexMain(@builtin(vertex_index) vertexID: u32) -> VertexOut {
+// LINT.IfChange(srgb_transfer_function)
+// Encodes linear RGB channel values in [0, 1] using the IEC 61966-2-1 sRGB OETF
+// (inverse of the EOTF defined by `kSrgbA`..`kSrgbG` in
+// `../../color/color_space.cc`):
+//   OETF(c) = 12.92 * c                     if c <= 0.0031308
+//             1.055 * c^(1 / 2.4) - 0.055   if c >  0.0031308
+// The linear toe avoids an infinite derivative at 0. `SRGB_LINEAR_THRESHOLD`
+// (`kSrgbC * kSrgbD` ~= 0.04045 / 12.92) is the crossover between the linear
+// segment (slope 12.92 = 1 / kSrgbC) and the power segment (scale 1.055 =
+// 1 / kSrgbA, offset 0.055 = kSrgbB / kSrgbA, inverse gamma 1 / 2.4 =
+// 1 / kSrgbG).
+fn linearRgbToSrgb(rgb: vec3<f32>) -> vec3<f32> {
+  const SRGB_LINEAR_THRESHOLD: f32 = 0.0031308;
+  let clamped = clamp(rgb, vec3<f32>(0.0), vec3<f32>(1.0));
+  let threshold = vec3<f32>(SRGB_LINEAR_THRESHOLD);
+  // Clamp the pow() base away from zero so GLSL ES 3.00 drivers that lower
+  // pow(x, y) via exp2(y * log2(x)) cannot produce NaN in the discarded lane.
+  let safeBase = max(clamped, threshold);
+  let low = clamped * 12.92;
+  let high = 1.055 * pow(safeBase, vec3<f32>(1.0 / 2.4)) - 0.055;
+  return select(high, low, clamped <= threshold);
+}
+// LINT.ThenChange(../../color/color_space.cc:srgb_gamma_encode)
+
+fn encodePremulLinearToSrgb(premulLinear: vec4<f32>) -> vec4<f32> {
+  if (premulLinear.a <= 0.0) {
+    return vec4<f32>(0.0, 0.0, 0.0, 0.0);
+  }
+  let straight = premulLinear.rgb / premulLinear.a;
+  return vec4<f32>(linearRgbToSrgb(straight) * premulLinear.a, premulLinear.a);
+}
+
+fn finalizeVertexOut(
+    posIn: vec2<f32>,
+    opacityShift: f32,
+    sideDerivativeAndLabel: vec3<f32>,
+    forwardDerivativeAndLabel: vec3<f32>,
+    hclShift: vec3<f32>,
+    surfaceUV: vec2<f32>,
+    particleAnimationOffset: f32,
+    hclShiftEnabled: bool,
+    aaEnabled: bool) -> VertexOut {
   var out: VertexOut;
+  var pos = posIn;
+  var pixelsPerDimension = vec2<f32>(0.0, 0.0);
+  var normalizedToEdgeLRFB = vec4<f32>(0.0, 0.0, 0.0, 0.0);
+  var outsetPixelsLRFB = vec4<f32>(0.0, 0.0, 0.0, 0.0);
+
+  if (aaEnabled) {
+    let objectToCanvasLinearComponent = mat2x2<f32>(
+      uniforms.objectToCanvasLinear.xy,
+      uniforms.objectToCanvasLinear.zw
+    );
+
+    pos += calculateAntialiasingAndPositionOutset(
+      sideDerivativeAndLabel,
+      forwardDerivativeAndLabel,
+      objectToCanvasLinearComponent,
+      &pixelsPerDimension,
+      &normalizedToEdgeLRFB,
+      &outsetPixelsLRFB
+    );
+  }
+
+  out.aaPixelsPerDimensionAndAnimOffset =
+    vec3<f32>(pixelsPerDimension, particleAnimationOffset);
+  out.aaNormalizedToEdgeLRFB = normalizedToEdgeLRFB;
+  out.aaOutsetPixelsLRFB = outsetPixelsLRFB;
+
+  out.positionInStrokeCoordsAndSurfaceUV = vec4<f32>(pos, surfaceUV);
+  out.position = uniforms.objectToNdcTransform * vec4<f32>(pos, 0.0, 1.0);
+
+  if (hclShiftEnabled) {
+    out.color =
+        applyHCLAndOpacityShift(hclShift, opacityShift, uniforms.colorOklab);
+  } else {
+    // RGB is constant across the draw call when there is no per-vertex HCL
+    // shift, so convert Oklab to linear sRGB here instead of per fragment.
+    let linearRgb = convertOklabToLinearSrgb(uniforms.colorOklab).rgb;
+    out.color = vec4<f32>(
+        linearRgb, applyOpacityShift(opacityShift, uniforms.colorOklab.a));
+  }
+
+  return out;
+}
+
+// Vertex entry point for the WebGPU and Metal renderers (reads from the
+// `vertices` storage buffer).
+@vertex
+fn vertexMainWebGpuAndMetal(@builtin(vertex_index) vertexID: u32) -> VertexOut {
   let isPackedVertexData = uniforms.vertexStride > 0;
   let aaEnabled =
       uniforms.sideDerivativeAndLabelOffset >= 0 &&
@@ -634,60 +711,143 @@ fn vertexMain(@builtin(vertex_index) vertexID: u32) -> VertexOut {
     }
   }
 
-  var pixelsPerDimension = vec2<f32>(0.0, 0.0);
-  var normalizedToEdgeLRFB = vec4<f32>(0.0, 0.0, 0.0, 0.0);
-  var outsetPixelsLRFB = vec4<f32>(0.0, 0.0, 0.0, 0.0);
-
-  if (aaEnabled) {
-    let objectToCanvasLinearComponent = mat2x2<f32>(
-      uniforms.objectToCanvasTransform[0].xy,
-      uniforms.objectToCanvasTransform[1].xy
-    );
-
-    pos += calculateAntialiasingAndPositionOutset(
-      sideDerivativeAndLabel,
-      forwardDerivativeAndLabel,
-      objectToCanvasLinearComponent,
-      &pixelsPerDimension,
-      &normalizedToEdgeLRFB,
-      &outsetPixelsLRFB
-    );
-  }
-
-  out.aaPixelsPerDimension = pixelsPerDimension;
-  out.particleAnimationOffset = particleAnimationOffset;
-  out.unusedPadding = 0.0;
-  out.aaNormalizedToEdgeLRFB = normalizedToEdgeLRFB;
-  out.aaOutsetPixelsLRFB = outsetPixelsLRFB;
-
-  out.positionInStrokeCoords = pos;
-  out.surfaceUV = surfaceUV;
-  out.position = uniforms.projectionTransform *
-    uniforms.objectToCanvasTransform * vec4<f32>(pos, 0.0, 1.0);
-
-  out.color =
-      applyHCLAndOpacityShift(hclShift, opacityShift, uniforms.colorOklab);
-
-  return out;
+  return finalizeVertexOut(
+    pos,
+    opacityShift,
+    sideDerivativeAndLabel,
+    forwardDerivativeAndLabel,
+    hclShift,
+    surfaceUV,
+    particleAnimationOffset,
+    hclShiftEnabled,
+    aaEnabled
+  );
 }
 
+// Vertex input layout for OpenGL ES 3.0+. Uses VAO vertex attributes rather
+// than shader storage buffers (`var<storage, read> vertices`) because OpenGL ES
+// 3.0 does not support SSBOs (and `GL_MAX_VERTEX_SHADER_STORAGE_BLOCKS` has a
+// spec minimum of 0 in OpenGL ES 3.1). Attributes are bound via VAOs at fixed
+// locations 0..4: packed `kUByte4` attributes use `GL_UNSIGNED_BYTE` with
+// `normalized = GL_FALSE` (delivering `[0, 255]` floats directly), and unpacked
+// `kFloat3` attributes use `GL_FLOAT` with `size = 3`.
+struct GlVertexIn {
+  @location(0) positionAndOpacityShift: vec4<f32>,
+  @location(1) hclShift: vec4<f32>,
+  @location(2) sideDerivativeAndLabel: vec4<f32>,
+  @location(3) forwardDerivativeAndLabel: vec4<f32>,
+  @location(4) surfaceUvAndPaintAnimationOffset: vec4<f32>,
+}
+
+@vertex
+fn vertexMainGl(in: GlVertexIn) -> VertexOut {
+  let isPackedVertexData = uniforms.vertexStride > 0;
+  let aaEnabled =
+      uniforms.sideDerivativeAndLabelOffset >= 0 &&
+      uniforms.forwardDerivativeAndLabelOffset >= 0;
+  let surfaceUvEnabled = uniforms.surfaceUvAndPaintAnimationOffsetOffset >= 0;
+  let hclShiftEnabled = uniforms.hclShiftOffset >= 0;
+
+  var pos = vec2<f32>(0.0, 0.0);
+  var opacityShift = 0.0;
+  var sideDerivativeAndLabel = vec3<f32>(0.0, 0.0, 0.0);
+  var forwardDerivativeAndLabel = vec3<f32>(0.0, 0.0, 0.0);
+  var hclShift = vec3<f32>(0.0, 0.0, 0.0);
+  var surfaceUV = vec2<f32>(0.0, 0.0);
+  var particleAnimationOffset = 0.0;
+
+  if (isPackedVertexData) {
+    let positionAndOpacityShift = unpackPositionAndOpacityShift(
+      uniforms.positionUnpackingTransform,
+      in.positionAndOpacityShift);
+    pos = positionAndOpacityShift.xy;
+    opacityShift = positionAndOpacityShift.z;
+
+    if (aaEnabled) {
+      sideDerivativeAndLabel = unpackDerivativeAndLabel(
+        uniforms.sideDerivativeUnpackingTransform,
+        in.sideDerivativeAndLabel);
+      forwardDerivativeAndLabel = unpackDerivativeAndLabel(
+        uniforms.forwardDerivativeUnpackingTransform,
+        in.forwardDerivativeAndLabel);
+    }
+
+    if (hclShiftEnabled) {
+      hclShift = unpackHCLColorShift(in.hclShift);
+    }
+    if (surfaceUvEnabled) {
+      let surfaceUvAndPaintAnimationOffset =
+        unpackSurfaceUvAndPaintAnimationOffset(
+          in.surfaceUvAndPaintAnimationOffset);
+      surfaceUV = surfaceUvAndPaintAnimationOffset.xy;
+      particleAnimationOffset = surfaceUvAndPaintAnimationOffset.z;
+    }
+  } else {
+    pos = in.positionAndOpacityShift.xy;
+    opacityShift = in.positionAndOpacityShift.z;
+
+    if (aaEnabled) {
+      sideDerivativeAndLabel = in.sideDerivativeAndLabel.xyz;
+      forwardDerivativeAndLabel = in.forwardDerivativeAndLabel.xyz;
+    }
+    if (surfaceUvEnabled) {
+      surfaceUV = in.surfaceUvAndPaintAnimationOffset.xy;
+      particleAnimationOffset = in.surfaceUvAndPaintAnimationOffset.z;
+    }
+    if (hclShiftEnabled) {
+      hclShift = in.hclShift.xyz;
+    }
+  }
+
+  return finalizeVertexOut(
+    pos,
+    opacityShift,
+    sideDerivativeAndLabel,
+    forwardDerivativeAndLabel,
+    hclShift,
+    surfaceUV,
+    particleAnimationOffset,
+    hclShiftEnabled,
+    aaEnabled
+  );
+}
+
+// Shared fragment entry point used by the WebGPU, Metal, and OpenGL renderers.
 @fragment
 fn fragmentMain(in: VertexOut) -> @location(0) vec4<f32> {
   let aaEnabled =
       uniforms.sideDerivativeAndLabelOffset >= 0 &&
       uniforms.forwardDerivativeAndLabelOffset >= 0;
 
-  var color = convertOklabToLinearSrgb(in.color);
-  color.rgb *= color.a;
+  var straightColor = in.color;
+  if (uniforms.hclShiftOffset >= 0) {
+    straightColor = convertOklabToLinearSrgb(in.color);
+  }
+  var alpha = straightColor.a;
   if (aaEnabled) {
-    color *= simulatedPixelCoverage(in.aaPixelsPerDimension,
+    alpha *= simulatedPixelCoverage(in.aaPixelsPerDimensionAndAnimOffset.xy,
                                     in.aaNormalizedToEdgeLRFB,
                                     in.aaOutsetPixelsLRFB);
   }
 
   if (uniforms.textureLayerCount == 0u) {
-    return color;
+    if (uniforms.encodeOutputAsSrgb != 0u) {
+      let encoded = vec4<f32>(linearRgbToSrgb(straightColor.rgb) * alpha, alpha);
+      // WGSL requires `textureSample()` (called in the textured loop below) to
+      // execute in uniform control flow so implicit screen-space derivatives
+      // stay valid across 2x2 pixel quads. Because `alpha` varies per fragment,
+      // writing `if (alpha <= 0.0) { return ...; }` causes WGSL static
+      // uniformity analysis to reject the `textureSample()` calls below, even
+      // though this `textureLayerCount == 0u` block returns on all paths. The
+      // other early `return` immediately below is accepted because it is only
+      // gated on the uniform `textureLayerCount` and `encodeOutputAsSrgb`
+      // fields (and `encodePremulLinearToSrgb()` runs after all sampling).
+      // `select()` avoids branching on `alpha` for control flow.
+      return select(vec4<f32>(0.0, 0.0, 0.0, 0.0), encoded, alpha > 0.0);
+    }
+    return vec4<f32>(straightColor.rgb * alpha, alpha);
   }
+  let color = vec4<f32>(straightColor.rgb * alpha, alpha);
 
   var blendedTexColor: vec4<f32>;
   for (var layerIndex = 0u; layerIndex < uniforms.textureLayerCount; layerIndex++) {
@@ -722,19 +882,27 @@ fn fragmentMain(in: VertexOut) -> @location(0) vec4<f32> {
             sizeUnitScale = 1.0;
           }
         }
+        // Invert the UV -> stroke transform:
+        //   T(origin) * S(scale) * T(pivot) * R(rotation) * T(-pivot) * T(offset)
+        // to map stroke coordinates to normalized texture UV coordinates:
+        //   T(-offset) * T(pivot) * R(-rotation) * T(-pivot) * S(1 / scale) * T(-origin)
         let scale = layer.tilingSize * sizeUnitScale;
         let s = sin(layer.tilingRotation);
         let c = cos(layer.tilingRotation);
+        // Column-major mat2x2(c, -s, s, c) applies R(-rotation).
         let rotationMat = mat2x2(c, -s, s, c);
-        normalizedTextureCoords = layer.tilingOffset +
-          rotationMat *
-            (in.positionInStrokeCoords + texturePositionStrokeCoordsOffset) /
-            scale;
+        let scaledCoords =
+          (in.positionInStrokeCoordsAndSurfaceUV.xy +
+           texturePositionStrokeCoordsOffset) /
+          scale;
+        let pivot = vec2<f32>(0.5, 0.5);
+        normalizedTextureCoords =
+          rotationMat * (scaledCoords - pivot) + pivot - layer.tilingOffset;
       }
       case TEXTURE_MAPPING_MODE_STAMPING: {
         normalizedTextureCoords = calculateStampingTextureUv(
-          in.surfaceUV,
-          in.particleAnimationOffset,
+          in.positionInStrokeCoordsAndSurfaceUV.zw,
+          in.aaPixelsPerDimensionAndAnimOffset.z,
           uniforms.paintAnimationProgress,
           layer.stampingAnimationFrames,
           layer.stampingAnimationRows,
@@ -777,11 +945,15 @@ fn fragmentMain(in: VertexOut) -> @location(0) vec4<f32> {
     }
   }
 
-  return blend(
+  let result = blend(
     blendedTexColor,
     color,
     uniforms.layers[uniforms.textureLayerCount - 1u].blendMode
   );
+  if (uniforms.encodeOutputAsSrgb != 0u) {
+    return encodePremulLinearToSrgb(result);
+  }
+  return result;
 }
 
 // Full-screen triangle vertex and fragment entry points used only by the WebGPU
@@ -793,7 +965,7 @@ fn fragmentMain(in: VertexOut) -> @location(0) vec4<f32> {
 // stroke pipeline), so WebGPU uses a dedicated stencil-clear pipeline with
 // these minimal entry points.
 @vertex
-fn clearVertexMain(
+fn clearVertexMainWebGpu(
   @builtin(vertex_index) vertexIndex: u32
 ) -> @builtin(position) vec4<f32> {
   let pos = array<vec2<f32>, 3>(
@@ -805,4 +977,4 @@ fn clearVertexMain(
 }
 
 @fragment
-fn clearFragmentMain() {}
+fn clearFragmentMainWebGpu() {}

@@ -305,8 +305,11 @@ struct BrushBehavior {
     // Adds the target modifier to the initial brush paint animation progress
     // value of the current particle (which is relevant only for strokes with an
     // animated `BrushPaint`). The final progress offset is not clamped, but is
-    // effectively normalized (mod 1). If multiple behaviors have this target,
-    // they stack additively.
+    // normalized (mod 1) and quantized to the nearest multiple of 1/240
+    // (wrapping 1 to 0). Prefer multiples of 1/240 when authoring particle
+    // animation offset values to avoid rounding across animation frame
+    // boundaries. If multiple behaviors have this target, they stack additively
+    // before quantization.
     kPaintAnimationProgressOffset,
 
     // The following are targets for tip color adjustments, including opacity.
@@ -513,6 +516,11 @@ struct BrushBehavior {
   // between 0 to 1. A new random value will be generated every `base_period`
   // units along the `vary_over` domain, with the output of this node shifting
   // smoothly between successive random values.
+  //
+  // Each `NoiseNode`'s random number generator is seeded by combining this
+  // node's fixed `seed` with the stroke's per-stroke noise seed (provided to
+  // `InProgressStroke::Start()` or stored on
+  // `StrokeInputBatch::GetNoiseSeed()`).
   // Inputs: 0
   // Output: The current random value. If `vary_over` is
   //     `kDistanceInCentimeters` and the stroke input data does not indicate
@@ -523,6 +531,12 @@ struct BrushBehavior {
   //   - `vary_over` must be a valid `ProgressDomain` enumerator.
   //   - `base_period` must be finite and strictly positive.
   struct NoiseNode {
+    // Fixed per-node seed combined with the per-stroke noise seed to seed this
+    // node's random number generator. Multiple `NoiseNode`s in the same brush
+    // with different `seed` values will produce independent random sequences on
+    // the same stroke, while `NoiseNode`s with the same `seed` (and the same
+    // `vary_over` and `base_period`) will produce identical sequences (e.g., to
+    // keep effects synchronized across behaviors or `BrushCoat`s).
     uint32_t seed;
     ProgressDomain vary_over;
     float base_period;

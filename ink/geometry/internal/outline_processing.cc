@@ -15,7 +15,6 @@
 #include "ink/geometry/internal/outline_processing.h"
 
 #include <algorithm>
-#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -35,6 +34,7 @@
 #include "absl/types/span.h"
 #include "ink/geometry/envelope.h"
 #include "ink/geometry/internal/intersects_internal.h"
+#include "ink/geometry/internal/predicates.h"
 #include "ink/geometry/point.h"
 #include "ink/geometry/rect.h"
 #include "ink/geometry/segment.h"
@@ -104,15 +104,6 @@ struct ChainIntersection {
   double t;
 };
 
-// Computes the 2D cross product (determinant) of the vectors ab and ac.
-double Determinant(const Point& a, const Point& b, const Point& c) {
-  double ux = static_cast<double>(b.x) - a.x;
-  double uy = static_cast<double>(b.y) - a.y;
-  double vx = static_cast<double>(c.x) - a.x;
-  double vy = static_cast<double>(c.y) - a.y;
-  return ux * vy - uy * vx;
-}
-
 // Double precision lerp.
 Point Lerp(Point a, Point b, double t) {
   return {static_cast<float>(a.x + t * (double{b.x} - a.x)),
@@ -143,10 +134,10 @@ bool ClockwiseOrdered(const Point& p, const Point& a, const Point& b,
   // whichever lies to the right of ap is first (with respect to the clockwise
   // ordering). Otherwise, (a,b,c) is clockwise ordered iff b-p and c-p are
   // clockwise ordered.
-  int b_side = Sign(Determinant(p, a, b));
-  int c_side = Sign(Determinant(p, a, c));
+  int b_side = ExactOrientation(p, a, b);
+  int c_side = ExactOrientation(p, a, c);
   if (b_side != c_side) return b_side < c_side;
-  return Sign(Determinant(p, b, c)) < 0;
+  return ExactOrientation(p, b, c) < 0;
 }
 
 // Helper function that computes the intersection sign of chains
@@ -158,8 +149,8 @@ int VertexEdgeIntersectionSign(const Point& u1, const Point& u2,
   // If u1 and u3 are on the same side of v1v2, then the intersection is
   // non-transverse and has sign 0. Otherwise, the sign is +1 if u1 is to the
   // left and u3 to the right, and -1 for vice versa.
-  int u1_side = Sign(Determinant(v1, v2, u1));
-  int u3_side = Sign(Determinant(v1, v2, u3));
+  int u1_side = ExactOrientation(v1, v2, u1);
+  int u3_side = ExactOrientation(v1, v2, u3);
   return u1_side == -u3_side ? u1_side : 0;
 }
 
@@ -198,9 +189,15 @@ inline std::optional<SegmentIntersection> ComputeIntersection(
   //  v = b_end - b_start
   //  w = b_start - a_start
 
+  const double ux = static_cast<double>(a_end.x) - a_start.x;
+  const double uy = static_cast<double>(a_end.y) - a_start.y;
+  const double vx = static_cast<double>(b_end.x) - b_start.x;
+  const double vy = static_cast<double>(b_end.y) - b_start.y;
+  const double wx = static_cast<double>(b_start.x) - a_start.x;
+  const double wy = static_cast<double>(b_start.y) - a_start.y;
+
   // The denominator, u x v
-  const double u_x_v =
-      Determinant(a_start, a_end, b_end) - Determinant(a_start, a_end, b_start);
+  const double u_x_v = ux * vy - uy * vx;
 
   // TODO(b/521449017): Handle collinear intersections.
   if (u_x_v == 0.0) return std::nullopt;
@@ -211,8 +208,8 @@ inline std::optional<SegmentIntersection> ComputeIntersection(
   const double abs_u_x_v = std::abs(u_x_v);
 
   // The numerators.
-  const double w_x_v = sign * Determinant(a_start, b_start, b_end);
-  const double w_x_u = sign * Determinant(a_start, b_start, a_end);
+  const double w_x_v = sign * (wx * vy - wy * vx);
+  const double w_x_u = sign * (wx * uy - wy * ux);
 
   // To ensure that we capture intersections at the endpoint, expand the
   // segments by a bit to account for floating point precision. Note that
@@ -592,39 +589,6 @@ std::pair<std::vector<uint32_t>, std::vector<uint32_t>> GetAdjacentChains(
   return {prev_index, next_index};
 }
 
-// Returns true if no other vertex indexed by `indices` lies within the triangle
-// defined by indices `i`, `j`, `k`.
-bool IsEar(size_t i, size_t j, size_t k, absl::Span<const uint32_t> indices,
-           const std::vector<Point>& vertices) {
-  Point A = vertices[indices[j]];
-  Point B = vertices[indices[i]];
-  Point C = vertices[indices[k]];
-
-  if (Sign(Determinant(A, B, C)) <= 0) return false;
-
-  for (size_t v = 0; v < indices.size(); ++v) {
-    if (v == j || v == i || v == k) continue;
-    Point P = vertices[indices[v]];
-    if (Sign(Determinant(A, B, P)) >= 0 && Sign(Determinant(B, C, P)) >= 0 &&
-        Sign(Determinant(C, A, P)) >= 0)
-      return false;
-  }
-  return true;
-}
-
-float Area(absl::Span<const Point> loop) {
-  // Sum in double precision, relative to the first vertex, to avoid
-  // cancellation far from the origin.
-  double area = 0.0;
-  Point origin = loop.front();
-  Point prev = loop.back();
-  for (Point next : loop) {
-    area += Determinant(origin, prev, next);
-    prev = next;
-  }
-  return static_cast<float>(0.5 * area);
-}
-
 // Given a sorted list of points `verts`, returns the index of the last element
 // in `verts` that is less than `p`. Ordering is defined by `IsLeftOrBelow`.
 uint32_t GetStartIndex(absl::Span<const Point> verts, Point p) {
@@ -832,6 +796,7 @@ void SliceChain(const MonotoneChain& chain,
   // every crossing.
 
   absl::Span<const Point> verts = chain.Vertices();
+  ABSL_DCHECK_GE(verts.size(), 2);
 
   // The orientation of resulting pieces. The subtracted chains will have
   // opposite orientation.
@@ -880,8 +845,9 @@ void SliceChain(const MonotoneChain& chain,
   // Add a sentinel representing the end of the chain to avoid a separate
   // terminal check after the loop.
   if (intersections.back().pos != verts.back()) {
+    uint32_t vertex = static_cast<uint32_t>(verts.size() - 2);
     intersections.push_back(
-        {verts.back(), static_cast<uint32_t>(verts.size() - 2), 0, 1});
+        {verts.back(), std::max(vertex, intersections.back().vertex), 0, 1});
   }
 
   // If an intersection occurs at the very start of the chain, it does not
@@ -1113,7 +1079,7 @@ bool Intersects(const ShapeOutline& shape, const Point& p) {
 
     // We tried so hard, and got so far, but in the end we actually have to do
     // some geometry.
-    int det_sign = Sign(Determinant(pL, p, pR));
+    int det_sign = ExactOrientation(pL, p, pR);
     if (det_sign == 0) return true;
     if (det_sign < 0) crossings += 1;
   }
@@ -1183,103 +1149,6 @@ bool Intersects(const ShapeOutline& shape, const Rect& rect) {
   return Intersects(shape, rect.Center());
 }
 
-std::vector<std::vector<Point>> ComputeBoundaryLoops(
-    const ShapeOutline& shape) {
-  // We stitch the monotone chains into closed loops by following each chain's
-  // "next" chain in the shape's oriented boundary until the loop is closed,
-  // and then move on to the next closed loop.
-
-  std::vector<std::vector<Point>> loops;
-  absl::Span<const MonotoneChain> chains = shape.Chains();
-
-  absl::InlinedVector<bool, 8> visited(chains.size(), false);
-  for (size_t m = 0; m < chains.size(); ++m) {
-    if (visited[m]) continue;
-
-    if (chains[m].Vertices().size() < 2) continue;
-
-    std::vector<Point> loop;
-    uint32_t curr = m;
-    do {
-      visited[curr] = true;
-      absl::Span<const Point> pts = chains[curr].Vertices();
-      if (chains[curr].Orientation() == 1)
-        loop.insert(loop.end(), pts.begin(), pts.end() - 1);
-      else
-        loop.insert(loop.end(), pts.rbegin(), pts.rend() - 1);
-      curr = shape.NextIndex(curr);
-    } while (curr != m && !visited[curr]);
-
-    loops.push_back(std::move(loop));
-  }
-
-  return loops;
-}
-
-std::pair<std::vector<Point>, std::vector<std::array<uint32_t, 3>>>
-ComputeTriangulation(const ShapeOutline& shape) {
-  // This function implements an ear-clipping approach, which is performant
-  // for small and simple polygon that are the most common cases.
-  // TODO(b/521449017): Implement monotone triangulation for more efficiently
-  // triangulating larger or more complicated shapes.
-
-  std::vector<Point> vertices;
-  std::vector<std::array<uint32_t, 3>> triangles;
-
-  std::vector<std::vector<Point>> loops = ComputeBoundaryLoops(shape);
-  // TODO(b/521449017): Handle triangulating shapes with holes. For now, ignore
-  // inner holes.
-  std::erase_if(loops, [](const auto& loop) { return Area(loop) < 0; });
-
-  size_t total_triangles = 0;
-  for (const auto& loop : loops) {
-    if (loop.size() >= 3) {
-      total_triangles += loop.size() - 2;
-    }
-  }
-  triangles.reserve(total_triangles);
-
-  absl::InlinedVector<uint32_t, 16> indices;
-
-  size_t total_vertices = 0;
-  size_t max_loop_size = 0;
-  for (const auto& boundary : loops) {
-    total_vertices += boundary.size();
-    max_loop_size = std::max(boundary.size(), max_loop_size);
-  }
-  vertices.reserve(total_vertices);
-  indices.reserve(max_loop_size);
-
-  for (const auto& loop : loops) {
-    uint32_t start = static_cast<uint32_t>(vertices.size());
-    uint32_t count = static_cast<uint32_t>(loop.size());
-    vertices.insert(vertices.end(), loop.begin(), loop.end());
-
-    indices.resize(count);
-    for (uint32_t i = 0; i < count; ++i) indices[i] = start + i;
-
-    // Ear clipping loop.
-    for (size_t step = 0; step < count; ++step) {
-      if (indices.size() < 3) break;
-
-      size_t n = indices.size();
-      size_t prev = n - 1;
-      size_t next = 1;
-      for (size_t cur = 0; cur < n; ++cur) {
-        if (IsEar(cur, prev, next, indices, vertices)) {
-          triangles.push_back({indices[prev], indices[cur], indices[next]});
-          indices.erase(indices.begin() + cur);
-          break;
-        }
-        prev = cur;
-        next = (next + 1 == n) ? 0 : next + 1;
-      }
-    }
-  }
-
-  return {vertices, triangles};
-}
-
 ShapeOutline ComputeSubtraction(const ShapeOutline& shape_a,
                                 const ShapeOutline& shape_b) {
   if (shape_a.Chains().empty()) return ShapeOutline();
@@ -1295,37 +1164,6 @@ ShapeOutline ComputeSubtraction(const ShapeOutline& shape_a,
   std::vector<MonotoneChain> raw_chains =
       SubdivideIntersectionChains(shape_a, shape_b, intx_a, intx_b);
   return ShapeOutline(StitchIntersectionChains(std::move(raw_chains)));
-}
-
-std::vector<Segment> SubtractSegment(const Segment& segment,
-                                     const ShapeOutline& shape) {
-  // Represent the segment as a degenerate `ShapeOutline` to reuse outline
-  // processing utilities.
-  int orientation = IsLeftOrBelow(segment.start, segment.end) ? 1 : -1;
-  auto [first, last] = std::minmax(segment.start, segment.end, IsLeftOrBelow);
-  ShapeOutline segment_shape({MonotoneChain({first, last}, orientation)});
-
-  // Find the intersections between `segment` and boundary of `shape`.
-  // `FindBoundaryIntersections` returns a list of pair of lists of
-  // intersections for each of `segment_shape` and `shape` and each chain; we
-  // only care about the intersections on the first and only chain in
-  // `segment_shape`.
-  absl::InlinedVector<ChainIntersection, 2> intersections =
-      FindBoundaryIntersections(segment_shape, shape).first.at(0);
-
-  // Extract the sub-segments that are outside of `shape`.
-  std::vector<MonotoneChain> pieces;
-  SliceChain(segment_shape.Chains()[0], intersections,
-             /*is_subtracted=*/false, shape, pieces);
-  std::vector<Segment> result;
-  result.reserve(pieces.size());
-  for (const MonotoneChain& piece : pieces) {
-    result.push_back(Segment{piece.StartPoint(), piece.EndPoint()});
-  }
-
-  if (orientation == -1) absl::c_reverse(result);
-
-  return result;
 }
 
 }  // namespace ink::geometry_internal

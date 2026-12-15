@@ -25,6 +25,7 @@
 #include "absl/log/absl_check.h"
 #include "absl/types/span.h"
 #include "ink/geometry/internal/outline_processing.h"
+#include "ink/geometry/internal/predicates.h"
 #include "ink/geometry/point.h"
 
 namespace ink::geometry_internal {
@@ -107,20 +108,17 @@ struct Region {
   bool HasPendingMerge() const { return !pending_piece.lower.empty(); }
 };
 
-// Computes the 2D cross product (determinant) of the vectors ab and ac, which
-// is positive iff (a, b, c) is counter-clockwise.
-double Determinant(const Point& a, const Point& b, const Point& c) {
-  return (double{b.x} - a.x) * (double{c.y} - a.y) -
-         (double{b.y} - a.y) * (double{c.x} - a.x);
-}
-
 // Returns whether `chain_a` starts below `chain_b`.
 bool IsBelow(const MonotoneChain& chain_a, const MonotoneChain& chain_b) {
   Point p = chain_a.Vertices()[0];
   absl::Span<const Point> b_vertices = chain_b.Vertices();
   auto w = absl::c_upper_bound(b_vertices, p, IsLeftOrBelow);
+  // `p` lies within the x-range of `chain_b`, just in case we clamp to the
+  // first or last segment of `chain_b`.
+  if (w == b_vertices.begin()) ++w;
+  if (w == b_vertices.end()) --w;
   Point test_pt = (p == w[-1]) ? chain_a.Vertices()[1] : p;
-  return Determinant(w[-1], *w, test_pt) <= 0;
+  return ExactOrientation(w[-1], *w, test_pt) <= 0;
 }
 
 // Triangulates a monotone polygon with boundaries `piece.lower` and
@@ -151,9 +149,9 @@ void TriangulateMonotonePolygon(const Piece& piece, uint32_t end_vertex,
 
   // Appends (a, b, c) in counter-clockwise orientation.
   auto add_triangle = [&](uint32_t a, uint32_t b, uint32_t c) {
-    double det = Determinant(points[a], points[b], points[c]);
-    if (det > 0) triangles.push_back({a, b, c});
-    if (det < 0) triangles.push_back({a, c, b});
+    int orient = ExactOrientation(points[a], points[b], points[c]);
+    if (orient > 0) triangles.push_back({a, b, c});
+    if (orient < 0) triangles.push_back({a, c, b});
   };
 
   // The stack of reflex points. Note that by geometry the stack will always
@@ -203,7 +201,8 @@ void TriangulateMonotonePolygon(const Piece& piece, uint32_t end_vertex,
       // Connect diagonals for all ears.
       while (stack.size() >= 2) {
         uint32_t a = stack[stack.size() - 2], b = stack.back();
-        if (side * Determinant(points[a], points[b], points[v]) <= 0) break;
+        if (side * ExactOrientation(points[a], points[b], points[v]) <= 0)
+          break;
         add_triangle(a, b, v);
         stack.pop_back();
       }
@@ -352,8 +351,8 @@ absl::InlinedVector<Event, 8> GetEvents(const ShapeOutline& shape) {
     // end, and reflex at a split or merge.
     uint32_t next_idx = shape.NextIndex(idx);
     Point point = chain.EndPoint();
-    bool convex = Determinant(chain.EndNeighbor(), point,
-                              chains[next_idx].StartNeighbor()) > 0;
+    bool convex = ExactOrientation(chain.EndNeighbor(), point,
+                                   chains[next_idx].StartNeighbor()) > 0;
     if (chain.Orientation() == 1) {
       if (convex) {
         events.push_back({point, idx, next_idx, EventType::kEnd});
@@ -376,6 +375,36 @@ absl::InlinedVector<Event, 8> GetEvents(const ShapeOutline& shape) {
   return events;
 }
 
+// Triangulates the monotone polygon bounded by the positive and negative chains
+// `chain_a` and `chain_b` (in either order), appending to `triangulation`.
+void TriangulateMonotonePolygon(const MonotoneChain& chain_a,
+                                const MonotoneChain& chain_b,
+                                Triangulation& triangulation) {
+  bool a_is_lower = chain_a.Orientation() == 1;
+  absl::Span<const Point> lower = (a_is_lower ? chain_a : chain_b).Vertices();
+  absl::Span<const Point> upper = (a_is_lower ? chain_b : chain_a).Vertices();
+
+  std::vector<Point>& points = triangulation.vertices;
+  uint32_t start = points.size();
+  points.push_back(lower.front());
+  Piece piece = {{start}, {start}};
+
+  // Add the interior vertices in sweep order, sharing the vertex at a pinch
+  // point where the chains meet.
+  absl::Span<const Point> lo = lower.subspan(1, lower.size() - 2);
+  absl::Span<const Point> hi = upper.subspan(1, upper.size() - 2);
+  for (size_t i = 0, j = 0; i < lo.size() || j < hi.size();) {
+    bool from_lower =
+        j == hi.size() || (i < lo.size() && IsLeftOrBelow(lo[i], hi[j]));
+    Point p = from_lower ? lo[i++] : hi[j++];
+    if (p != points.back()) points.push_back(p);
+    (from_lower ? piece.lower : piece.upper).push_back(points.size() - 1);
+  }
+
+  points.push_back(lower.back());
+  TriangulateMonotonePolygon(piece, points.size() - 1, triangulation);
+}
+
 }  // namespace
 
 Triangulation Triangulate(const ShapeOutline& shape) {
@@ -384,6 +413,22 @@ Triangulation Triangulate(const ShapeOutline& shape) {
   absl::Span<const MonotoneChain> chains = shape.Chains();
   Triangulation triangulation;
   std::vector<Point>& points = triangulation.vertices;
+
+  size_t num_vertices = 0;
+  for (const MonotoneChain& chain : chains) {
+    num_vertices += chain.Vertices().size() - 1;
+  }
+
+  points.reserve(num_vertices);
+  triangulation.triangles.reserve(num_vertices);
+
+  // Fast path: a shape bounded by just two chains is already a monotone
+  // polygon.
+  if (chains.size() == 2) {
+    TriangulateMonotonePolygon(chains[0], chains[1], triangulation);
+    return triangulation;
+  }
+
   absl::InlinedVector<Region, 4> regions;
 
   uint32_t event_vertex = 0;
@@ -403,6 +448,10 @@ Triangulation Triangulate(const ShapeOutline& shape) {
         ++idx;
       }
 
+      // A split vertex always lies inside some region; if not, return to avoid
+      // crashing on malformed inputs.
+      if (event.type == EventType::kSplit && idx == regions.size()) return {};
+
       if (event.type == EventType::kStart) {
         regions.insert(regions.begin() + idx,
                        Region{.pos_chain = event.pos_chain,
@@ -417,7 +466,13 @@ Triangulation Triangulate(const ShapeOutline& shape) {
     } else {
       // Find the region whose lower chain ends at this event.
       uint32_t idx = 0;
-      while (regions[idx].pos_chain != event.pos_chain) ++idx;
+      while (idx < regions.size() &&
+             regions[idx].pos_chain != event.pos_chain) {
+        ++idx;
+      }
+      // The chain ending here always bounds some region from below; just in
+      // case, return to avoid crashing on malformed inputs.
+      if (idx == regions.size()) return {};
       Region& region = regions[idx];
 
       if (event.type == EventType::kEnd) {
@@ -428,6 +483,9 @@ Triangulation Triangulate(const ShapeOutline& shape) {
                                      triangulation);
         }
       } else {
+        // A merge vertex always has a region below it; if not, return to avoid
+        // crashing on malformed inputs.
+        if (idx == 0) return {};
         MergeRegions(regions[idx - 1], region, event_vertex, chains,
                      triangulation);
       }

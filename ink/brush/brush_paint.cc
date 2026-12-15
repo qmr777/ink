@@ -36,6 +36,7 @@
 
 namespace ink {
 
+// LINT.IfChange(max_texture_layers)
 uint32_t BrushPaint::MaxTextureLayers() {
   // This value was chosen somewhat arbitrarily. Some of our renderer
   // implementions need to declare the number of textures they will be sampling
@@ -45,6 +46,10 @@ uint32_t BrushPaint::MaxTextureLayers() {
   // conservative.
   return 4;
 }
+// LINT.ThenChange(
+//   ../rendering/common/wgsl_shader_helpers.h:max_texture_layers,
+//   ../rendering/webgpu/StrokeShader.wgsl:max_texture_layers
+// )
 
 namespace brush_internal {
 namespace {
@@ -221,22 +226,16 @@ absl::Status ValidateTextureLayer(const BrushPaint::StampingTexture& layer) {
 absl::Status ValidateAdjacentTextureLayers(
     const BrushPaint::TextureLayer& layer1,
     const BrushPaint::TextureLayer& layer2) {
+  if (layer1.index() != layer2.index()) {
+    return absl::InvalidArgumentError(
+        "All texture layers in a `BrushPaint` must use the same mapping mode. "
+        "To combine textures with different mapping modes, put them in "
+        "different `BrushCoat`s.");
+  }
   return std::visit(
       absl::Overload(
-          [&layer2](const BrushPaint::TilingTexture& tiling1) {
-            if (!std::holds_alternative<BrushPaint::TilingTexture>(layer2)) {
-              return absl::InvalidArgumentError(
-                  "All texture layers must use the same mapping "
-                  "mode.");
-            }
-            return absl::OkStatus();
-          },
+          [](const BrushPaint::TilingTexture&) { return absl::OkStatus(); },
           [&layer2](const BrushPaint::StampingTexture& stamping1) {
-            if (!std::holds_alternative<BrushPaint::StampingTexture>(layer2)) {
-              return absl::InvalidArgumentError(
-                  "All texture layers must use the same mapping "
-                  "mode.");
-            }
             const BrushPaint::StampingTexture& stamping2 =
                 std::get<BrushPaint::StampingTexture>(layer2);
             if (stamping2.animation_frames != stamping1.animation_frames) {
@@ -445,6 +444,7 @@ Version CalculateMinimumRequiredVersion(
     return Version::kDevelopment();
   }
   // LINT.ThenChange(
+  //  ../storage/internal/brush_paint.cc:animation_defaults,
   //  ../storage/proto/brush_family.proto:animation_defaults,
   //  ../storage/proto/brush_family.proto:animation_defaults_legacy
   // )

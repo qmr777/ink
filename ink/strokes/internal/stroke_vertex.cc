@@ -17,13 +17,17 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 #include <optional>
+#include <type_traits>
 #include <utility>
 
 #include "absl/algorithm/container.h"
+#include "absl/base/attributes.h"
 #include "absl/log/absl_check.h"
 #include "absl/types/span.h"
 #include "ink/geometry/internal/lerp.h"
@@ -116,15 +120,12 @@ std::optional<MeshAttributeCodingParams> GetCustomPackingParams(
   // LINT.ThenChange(
   //     ../../rendering/skia/common_internal/sksl_vertex_shader_helper_functions.h:surface_uv_unpacking)
 
-  // Brush paint animation offsets are stored unpacked in the range [0, 1). It's
-  // tempting to use 1/256 as the scale here, since a value of 1 does not need
-  // to be representable, but due to rounding this would make values just less
-  // than 1 also unrepresentable (see b/432526862), so we use 1/255 instead.
-  // LINT.IfChange(anim_packing)
+  // Brush paint animation offsets are stored unpacked in [0, 1) and
+  // pre-quantized to multiples of `1 / kPaintAnimationOffsetSteps` (see
+  // `stroke_vertex.h` and b/432526862).
   constexpr MeshAttributeCodingParams::ComponentCodingParams
-      kAnimationCodingParams8bit = {.scale = 1.f / 255.f};
-  // LINT.ThenChange(
-  //     ../../rendering/skia/common_internal/sksl_vertex_shader_helper_functions.h:anim_unpacking)
+      kAnimationCodingParams8bit = {
+          .scale = 1.f / StrokeVertex::kPaintAnimationOffsetSteps};
 
   switch (attribute.id) {
     case MeshFormat::AttributeId::kOpacityShift:
@@ -301,137 +302,166 @@ StrokeVertex::FormatAttributeIndices StrokeVertex::FindAttributeIndices(
   return indices;
 }
 
-StrokeVertex StrokeVertex::GetFromMesh(const MutableMesh& mesh,
-                                       uint32_t index) {
-  ABSL_DCHECK(
-      MeshFormat::IsUnpackedEquivalent(mesh.Format(), FullMeshFormat()));
-  StrokeVertex vertex;
-  std::memcpy(&vertex, &mesh.RawVertexData()[index * sizeof(StrokeVertex)],
-              sizeof(StrokeVertex));
-  return vertex;
-}
-
-Vec StrokeVertex::GetSideDerivativeFromMesh(const MutableMesh& mesh,
-                                            uint32_t index) {
-  return GetFromMesh(mesh, index).non_position_attributes.side_derivative;
-}
-
-Vec StrokeVertex::GetForwardDerivativeFromMesh(const MutableMesh& mesh,
-                                               uint32_t index) {
-  return GetFromMesh(mesh, index).non_position_attributes.forward_derivative;
-}
-
-StrokeVertex::Label StrokeVertex::GetSideLabelFromMesh(const MutableMesh& mesh,
-                                                       uint32_t index) {
-  return GetFromMesh(mesh, index).non_position_attributes.side_label;
-}
-
-StrokeVertex::Label StrokeVertex::GetForwardLabelFromMesh(
-    const MutableMesh& mesh, uint32_t index) {
-  return GetFromMesh(mesh, index).non_position_attributes.forward_label;
-}
-
-Point StrokeVertex::GetSurfaceUvFromMesh(const MutableMesh& mesh,
-                                         uint32_t index) {
-  return GetFromMesh(mesh, index).non_position_attributes.surface_uv;
-}
-
-float StrokeVertex::GetPaintAnimationOffsetFromMesh(const MutableMesh& mesh,
-                                                    uint32_t index) {
-  return GetFromMesh(mesh, index)
-      .non_position_attributes.paint_animation_offset;
-}
-
 namespace {
 
-// TODO: b/306149329 - Investigate memcpy-ing the entire struct instead of
-// repeatedly calling `SetFloatVertexAttribute()`.
-void SetNonPositionAttributes(
-    MutableMesh& mesh, uint32_t index,
-    const StrokeVertex::NonPositionAttributes& attributes) {
-  // Clamp the opacity and HCL shifts to within their expected bounds so that
-  // they can be packed with hard-coded `MeshAttributePackingParams`.
-  mesh.SetFloatVertexAttribute(
-      index, StrokeVertex::kFullFormatAttributeIndices.opacity_shift,
-      {std::clamp(attributes.opacity_shift, -1.f, 1.f)});
-  mesh.SetFloatVertexAttribute(
-      index, StrokeVertex::kFullFormatAttributeIndices.hcl_shift,
-      {std::clamp(attributes.hcl_shift[0], -1.f, 1.f),
-       std::clamp(attributes.hcl_shift[1], -1.f, 1.f),
-       std::clamp(attributes.hcl_shift[2], -1.f, 1.f)});
+// The mesh accessors below `std::memcpy` whole `StrokeVertex` structs and
+// individual fields directly to/from `MutableMesh` vertex byte buffers using
+// `offsetof`. That requires `StrokeVertex` to be trivially copyable, both
+// structs to be standard-layout (for `offsetof`), and `StrokeVertex` to have no
+// padding beyond the 15 tightly packed floats of `FullMeshFormat()` (2 for
+// position, 1 for opacity_shift, 3 for hcl_shift, 2 for side_derivative, 1 for
+// side_label, 2 for forward_derivative, 1 for forward_label, 2 for surface_uv,
+// and 1 for paint_animation_offset).
+static_assert(std::is_trivially_copyable_v<StrokeVertex>);
+static_assert(std::is_standard_layout_v<StrokeVertex>);
+static_assert(std::is_standard_layout_v<StrokeVertex::NonPositionAttributes>);
+static_assert(sizeof(StrokeVertex) == 15 * sizeof(float));
 
-  mesh.SetFloatVertexAttribute(
-      index, StrokeVertex::kFullFormatAttributeIndices.side_derivative,
-      {attributes.side_derivative.x, attributes.side_derivative.y});
-  mesh.SetFloatVertexAttribute(
-      index, StrokeVertex::kFullFormatAttributeIndices.side_label,
-      {attributes.side_label.encoded_value});
-  mesh.SetFloatVertexAttribute(
-      index, StrokeVertex::kFullFormatAttributeIndices.forward_derivative,
-      {attributes.forward_derivative.x, attributes.forward_derivative.y});
-  mesh.SetFloatVertexAttribute(
-      index, StrokeVertex::kFullFormatAttributeIndices.forward_label,
-      {attributes.forward_label.encoded_value});
-  mesh.SetFloatVertexAttribute(
-      index, StrokeVertex::kFullFormatAttributeIndices.surface_uv,
-      {attributes.surface_uv.x, attributes.surface_uv.y});
-  mesh.SetFloatVertexAttribute(
-      index, StrokeVertex::kFullFormatAttributeIndices.paint_animation_offset,
-      {attributes.paint_animation_offset});
+constexpr size_t kNonPositionOffset =
+    offsetof(StrokeVertex, non_position_attributes);
+constexpr size_t kSideDerivativeOffset =
+    kNonPositionOffset +
+    offsetof(StrokeVertex::NonPositionAttributes, side_derivative);
+constexpr size_t kSideLabelOffset =
+    kNonPositionOffset +
+    offsetof(StrokeVertex::NonPositionAttributes, side_label);
+constexpr size_t kForwardDerivativeOffset =
+    kNonPositionOffset +
+    offsetof(StrokeVertex::NonPositionAttributes, forward_derivative);
+constexpr size_t kForwardLabelOffset =
+    kNonPositionOffset +
+    offsetof(StrokeVertex::NonPositionAttributes, forward_label);
+constexpr size_t kSurfaceUvOffset =
+    kNonPositionOffset +
+    offsetof(StrokeVertex::NonPositionAttributes, surface_uv);
+constexpr size_t kPaintAnimationOffsetOffset =
+    kNonPositionOffset +
+    offsetof(StrokeVertex::NonPositionAttributes, paint_animation_offset);
+
+template <typename T, size_t kFieldOffset>
+ABSL_ATTRIBUTE_ALWAYS_INLINE size_t CheckedVertexFieldOffset(
+    const MutableMesh& mesh, uint32_t index, size_t raw_data_size) {
+  static_assert(std::is_trivially_copyable_v<T>);
+  static_assert(std::is_standard_layout_v<T>);
+  constexpr size_t kStride = sizeof(StrokeVertex);
+  static_assert(sizeof(T) <= kStride);
+  static_assert(kFieldOffset <= kStride - sizeof(T));
+  ABSL_DCHECK(MeshFormat::IsUnpackedEquivalent(mesh.Format(),
+                                               StrokeVertex::FullMeshFormat()));
+  // Hot per-vertex mesh accessor path: fold compile-time field bounds into
+  // static_asserts and inline a single overflow-safe stride/index check instead
+  // of calling out-of-line across multiple ABSL_CHECK sites, while preserving
+  // release-mode bounds enforcement on both 32-bit and 64-bit targets.
+  constexpr size_t kMaxVertices = std::numeric_limits<size_t>::max() / kStride;
+  const size_t wide_index = index;
+  const size_t vertex_offset = wide_index * kStride;
+  ABSL_CHECK(mesh.VertexStride() == kStride && index < mesh.VertexCount() &&
+             wide_index < kMaxVertices &&
+             vertex_offset + kStride <= raw_data_size);
+  return vertex_offset + kFieldOffset;
+}
+
+template <typename T, size_t kFieldOffset>
+T GetVertexField(const MutableMesh& mesh, uint32_t index) {
+  const absl::Span<const std::byte> raw_data = mesh.RawVertexData();
+  const size_t byte_offset =
+      CheckedVertexFieldOffset<T, kFieldOffset>(mesh, index, raw_data.size());
+  T value;
+  std::memcpy(&value, raw_data.data() + byte_offset, sizeof(T));
+  return value;
+}
+
+template <size_t kFieldOffset, typename T>
+void SetVertexField(MutableMesh& mesh, uint32_t index, const T& value) {
+  const absl::Span<std::byte> raw_data = mesh.MutableRawVertexData();
+  const size_t byte_offset =
+      CheckedVertexFieldOffset<T, kFieldOffset>(mesh, index, raw_data.size());
+  std::memcpy(raw_data.data() + byte_offset, &value, sizeof(T));
+}
+
+// Writes `vertex` into `mesh` at `index`, clamping `opacity_shift` and
+// `hcl_shift` to [-1, 1] so they stay within the range expected by the
+// hard-coded `MeshAttributeCodingParams` used when packing stroke meshes.
+void WriteClampedVertex(MutableMesh& mesh, uint32_t index,
+                        const StrokeVertex& vertex) {
+  StrokeVertex clamped = vertex;
+  clamped.non_position_attributes.opacity_shift =
+      std::clamp(clamped.non_position_attributes.opacity_shift, -1.f, 1.f);
+  for (float& component : clamped.non_position_attributes.hcl_shift) {
+    component = std::clamp(component, -1.f, 1.f);
+  }
+  SetVertexField</*kFieldOffset=*/0>(mesh, index, clamped);
 }
 
 }  // namespace
 
+StrokeVertex StrokeVertex::GetFromMesh(const MutableMesh& mesh,
+                                       uint32_t index) {
+  return GetVertexField<StrokeVertex, /*kFieldOffset=*/0>(mesh, index);
+}
+
+Vec StrokeVertex::GetSideDerivativeFromMesh(const MutableMesh& mesh,
+                                            uint32_t index) {
+  return GetVertexField<Vec, kSideDerivativeOffset>(mesh, index);
+}
+
+Vec StrokeVertex::GetForwardDerivativeFromMesh(const MutableMesh& mesh,
+                                               uint32_t index) {
+  return GetVertexField<Vec, kForwardDerivativeOffset>(mesh, index);
+}
+
+StrokeVertex::Label StrokeVertex::GetSideLabelFromMesh(const MutableMesh& mesh,
+                                                       uint32_t index) {
+  return GetVertexField<Label, kSideLabelOffset>(mesh, index);
+}
+
+StrokeVertex::Label StrokeVertex::GetForwardLabelFromMesh(
+    const MutableMesh& mesh, uint32_t index) {
+  return GetVertexField<Label, kForwardLabelOffset>(mesh, index);
+}
+
+Point StrokeVertex::GetSurfaceUvFromMesh(const MutableMesh& mesh,
+                                         uint32_t index) {
+  return GetVertexField<Point, kSurfaceUvOffset>(mesh, index);
+}
+
+float StrokeVertex::GetPaintAnimationOffsetFromMesh(const MutableMesh& mesh,
+                                                    uint32_t index) {
+  return GetVertexField<float, kPaintAnimationOffsetOffset>(mesh, index);
+}
+
 void StrokeVertex::AppendToMesh(MutableMesh& mesh, const StrokeVertex& vertex) {
   ABSL_DCHECK(
       MeshFormat::IsUnpackedEquivalent(mesh.Format(), FullMeshFormat()));
-  mesh.AppendVertex(vertex.position);
-  SetNonPositionAttributes(mesh, mesh.VertexCount() - 1,
-                           vertex.non_position_attributes);
+  ABSL_CHECK_EQ(mesh.VertexStride(), sizeof(StrokeVertex));
+  const uint32_t new_index = mesh.VertexCount();
+  mesh.Resize(new_index + 1, mesh.TriangleCount());
+  WriteClampedVertex(mesh, new_index, vertex);
 }
 
 void StrokeVertex::SetInMesh(MutableMesh& mesh, uint32_t index,
                              const StrokeVertex& vertex) {
-  ABSL_DCHECK(
-      MeshFormat::IsUnpackedEquivalent(mesh.Format(), FullMeshFormat()));
-  mesh.SetVertexPosition(index, vertex.position);
-  SetNonPositionAttributes(mesh, index, vertex.non_position_attributes);
+  WriteClampedVertex(mesh, index, vertex);
 }
 
 void StrokeVertex::SetSideDerivativeInMesh(MutableMesh& mesh, uint32_t index,
                                            Vec derivative) {
-  ABSL_DCHECK(
-      MeshFormat::IsUnpackedEquivalent(mesh.Format(), FullMeshFormat()));
-  mesh.SetFloatVertexAttribute(
-      index, StrokeVertex::kFullFormatAttributeIndices.side_derivative,
-      {derivative.x, derivative.y});
+  SetVertexField<kSideDerivativeOffset>(mesh, index, derivative);
 }
 
 void StrokeVertex::SetForwardDerivativeInMesh(MutableMesh& mesh, uint32_t index,
                                               Vec derivative) {
-  ABSL_DCHECK(
-      MeshFormat::IsUnpackedEquivalent(mesh.Format(), FullMeshFormat()));
-  mesh.SetFloatVertexAttribute(
-      index, StrokeVertex::kFullFormatAttributeIndices.forward_derivative,
-      {derivative.x, derivative.y});
+  SetVertexField<kForwardDerivativeOffset>(mesh, index, derivative);
 }
 
 void StrokeVertex::SetSideLabelInMesh(MutableMesh& mesh, uint32_t index,
                                       Label label) {
-  ABSL_DCHECK(
-      MeshFormat::IsUnpackedEquivalent(mesh.Format(), FullMeshFormat()));
-  mesh.SetFloatVertexAttribute(
-      index, StrokeVertex::kFullFormatAttributeIndices.side_label,
-      {label.encoded_value});
+  SetVertexField<kSideLabelOffset>(mesh, index, label);
 }
 
 void StrokeVertex::SetForwardLabelInMesh(MutableMesh& mesh, uint32_t index,
                                          Label label) {
-  ABSL_DCHECK(
-      MeshFormat::IsUnpackedEquivalent(mesh.Format(), FullMeshFormat()));
-  mesh.SetFloatVertexAttribute(
-      index, StrokeVertex::kFullFormatAttributeIndices.forward_label,
-      {label.encoded_value});
+  SetVertexField<kForwardLabelOffset>(mesh, index, label);
 }
 
 namespace {
@@ -502,10 +532,10 @@ StrokeVertex::NonPositionAttributes BarycentricLerp(
   return {
       .opacity_shift =
           BarycentricLerp(a.opacity_shift, b.opacity_shift, c.opacity_shift, t),
-      .hcl_shift =
-          {BarycentricLerp(a.hcl_shift[0], b.hcl_shift[0], c.hcl_shift[0], t),
-           BarycentricLerp(a.hcl_shift[1], b.hcl_shift[1], c.hcl_shift[1], t),
-           BarycentricLerp(a.hcl_shift[2], b.hcl_shift[2], c.hcl_shift[2], t)},
+      .hcl_shift = {
+          BarycentricLerp(a.hcl_shift[0], b.hcl_shift[0], c.hcl_shift[0], t),
+          BarycentricLerp(a.hcl_shift[1], b.hcl_shift[1], c.hcl_shift[1], t),
+          BarycentricLerp(a.hcl_shift[2], b.hcl_shift[2], c.hcl_shift[2], t)},
       .side_label =
           BarycentricLerpLabel(a.side_label, b.side_label, c.side_label, t),
       .forward_label = BarycentricLerpLabel(a.forward_label, b.forward_label,

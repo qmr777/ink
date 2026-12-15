@@ -17,6 +17,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <numeric>
 #include <optional>
 #include <utility>
 #include <vector>
@@ -37,6 +38,8 @@
 #include "ink/geometry/point.h"
 #include "ink/geometry/rect.h"
 #include "ink/geometry/triangle.h"
+#include "ink/strokes/internal/fuzz_domains.h"
+#include "ink/strokes/internal/stroke_vertex.h"
 
 namespace ink::strokes_internal {
 namespace {
@@ -274,6 +277,39 @@ TEST(StrokeSubtractionTest, TriangleMinusTriangle) {
       ElementsAre(FloatEq(0.0f), FloatEq(0.5f), FloatEq(0.5f), FloatEq(1.0f)));
 }
 
+TEST(StrokeSubtractionTest, InterpolatedAttributesStayInRange) {
+  // The vertex where DE crosses AC rounds to slightly outside the thin triangle
+  // ABC. Interpolating its surface V coordinate (1 at B, 0 elsewhere) without
+  // clamping would give a value just below 0, which can't be packed.
+  Point A{1, -1}, B{1, 0}, C{-590.3876953125f, -598.66796875f};
+  Point D{-170.55859375f, -1}, E{0, -7582.41162109375f}, F{-10000, -1};
+
+  absl::StatusOr<MeshFormat> format = MeshFormat::Create(
+      {{AttributeType::kFloat2Unpacked, AttributeId::kPosition},
+       {AttributeType::kFloat2PackedInFourUnsignedBytes_X12_Y20,
+        AttributeId::kSurfaceUv}},
+      IndexFormat::k32BitUnpacked16BitPacked);
+  ASSERT_THAT(format, IsOk());
+  MutableMesh mesh_a(*format);
+  for (const Point& p : {A, B, C}) mesh_a.AppendVertex(p);
+  mesh_a.AppendTriangleIndices({0, 1, 2});
+  mesh_a.SetFloatVertexAttribute(1, 1, {0, 1});
+  absl::StatusOr<PartitionedMesh> mesh_a_pm =
+      PartitionedMesh::FromMutableMesh(mesh_a);
+  ASSERT_THAT(mesh_a_pm, IsOk());
+
+  MutableMesh mesh_b(MeshFormat{});
+  for (const Point& p : {D, E, F}) mesh_b.AppendVertex(p);
+  mesh_b.AppendTriangleIndices({0, 1, 2});
+  std::vector<uint32_t> mesh_b_outline = {0, 1, 2};  // Clockwise.
+  absl::StatusOr<PartitionedMesh> mesh_b_pm =
+      PartitionedMesh::FromMutableMesh(mesh_b, {{mesh_b_outline}});
+  ASSERT_THAT(mesh_b_pm, IsOk());
+
+  EXPECT_THAT(Subtract(*mesh_a_pm, AffineTransform::Identity(), *mesh_b_pm,
+                       AffineTransform::Identity(), 1e-4f),
+              IsOk());
+}
 TEST(StrokeSubtractionTest, VertexWelding) {
   // We should make sure that there are no duplicate vertices or seams in the
   // subtraction result, especially when a subtraction cuts through an edge
@@ -773,18 +809,58 @@ TEST(StrokeSubtractionTest, EpsilonDeduplication) {
       IsCyclicPermutationOf(std::vector<Point>{B, X0, E, X1, C}, epsilon));
 }
 
+// Checks that subtracting an arbitrary polygon from a subdivided triangle with
+// arbitrary vertex attributes does not crash.
 void StrokeSubtractionDoesNotCrash(
-    std::pair<Triangle, Triangle> outer_and_inner) {
-  const auto& [outer, inner] = outer_and_inner;
-  PartitionedMesh mesh_a = MakeTrianglePartitionedMesh(outer, 3);
-  PartitionedMesh mesh_b = MakeTrianglePartitionedMesh(inner, 3);
-  auto result = Subtract(mesh_a, AffineTransform::Identity(), mesh_b,
-                         AffineTransform::Identity(), 1e-4f);
-  EXPECT_THAT(result, IsOk());
+    Triangle triangle,
+    const std::pair<uint32_t, std::vector<StrokeVertex::NonPositionAttributes>>&
+        subdivisions_and_attributes,
+    const std::vector<Point>& polygon) {
+  const auto& [subdivisions, attributes] = subdivisions_and_attributes;
+
+  // Create the stroke mesh.
+  if (triangle.SignedArea() < 0) std::swap(triangle.p1, triangle.p2);
+  MeshFormat format = StrokeVertex::FullMeshFormat();
+  MutableMesh mesh = MakeTriangleMutableMesh(triangle, subdivisions, format);
+  for (uint32_t i = 0; i < mesh.VertexCount(); ++i) {
+    StrokeVertex::SetInMesh(mesh, i, {mesh.VertexPosition(i), attributes[i]});
+  }
+  absl::StatusOr<PartitionedMesh> mesh_a = PartitionedMesh::FromMutableMesh(
+      mesh, {}, {}, StrokeVertex::MakeCustomPackingArray(format).Values());
+  ASSERT_THAT(mesh_a, IsOk());
+
+  // Create the eraser mesh. `Subtract` only uses its outline; the triangle fan
+  // just makes sure that `PartitionedMesh` keeps all of its vertices.
+  MutableMesh mesh_b(MeshFormat{});
+  for (const Point& p : polygon) mesh_b.AppendVertex(p);
+  for (uint32_t i = 2; i < polygon.size(); ++i) {
+    mesh_b.AppendTriangleIndices({0, i - 1, i});
+  }
+  std::vector<uint32_t> outline(polygon.size());
+  std::iota(outline.begin(), outline.end(), 0);
+  absl::StatusOr<PartitionedMesh> mesh_b_pm =
+      PartitionedMesh::FromMutableMesh(mesh_b, {{outline}});
+  ASSERT_THAT(mesh_b_pm, IsOk());
+
+  EXPECT_THAT(Subtract(*mesh_a, AffineTransform::Identity(), *mesh_b_pm,
+                       AffineTransform::Identity(), 1e-4f),
+              IsOk());
 }
 FUZZ_TEST(StrokeSubtractionTest, StrokeSubtractionDoesNotCrash)
-    .WithDomains(NestedTriangles(Rect::FromCenterAndDimensions({0, 0}, 1e18f,
-                                                               1e18f)));
+    .WithDomains(
+        TriangleInRect(Rect::FromCenterAndDimensions({0, 0}, 1e18f, 1e18f)),
+        // The number of subdivisions, and the attributes of each vertex.
+        fuzztest::FlatMap(
+            [](uint32_t n) {
+              return fuzztest::PairOf(
+                  fuzztest::Just(n),
+                  fuzztest::VectorOf(ValidNonPositionAttributes())
+                      .WithSize((n + 1) * (n + 2) / 2));
+            },
+            fuzztest::InRange<uint32_t>(1, 8)),
+        fuzztest::VectorOf(
+            PointInRect(Rect::FromCenterAndDimensions({0, 0}, 1e18f, 1e18f)))
+            .WithMinSize(3));
 
 }  // namespace
 }  // namespace ink::strokes_internal

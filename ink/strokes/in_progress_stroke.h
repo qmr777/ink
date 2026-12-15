@@ -36,6 +36,10 @@
 
 namespace ink {
 
+namespace native {
+class InProgressStrokeWrapper;
+}  // namespace native
+
 // An `InProgressStroke` can be used to efficiently build a stroke over multiple
 // rendering frames with incremental inputs.
 //
@@ -93,12 +97,20 @@ class InProgressStroke {
   // reused, making it slightly more efficient.
   void Clear();
 
-  // Clears and starts a new stroke with the given `brush`. The `noise_seed` is
-  // used to help seed any noise generators for brush behaviors, so that
-  // different strokes will look different. The `base_animation_phase` should be
-  // in the range [0, 1), and determines the stroke's overall animation progress
-  // at some arbitrary zero clock state, so that different strokes can be
-  // animated correctly relative to each other.
+  // Clears and starts a new stroke with the given `brush`.
+  //
+  // `noise_seed` is a per-stroke seed value that is combined with each
+  // `BrushBehavior::NoiseNode::seed` in `brush` (across all brush coats and
+  // behaviors) to seed noise generators, so that different strokes drawn with
+  // the same brush can look different. Because `noise_seed` defaults to zero,
+  // callers that want per-stroke variation should supply a different (e.g.
+  // random) value for each stroke. This seed is recorded on `GetInputs()` (and
+  // preserved on the `Stroke` returned by `CopyToStroke()`), and is unaffected
+  // by the noise seed of batches passed to `EnqueueInputs()`.
+  //
+  // `base_animation_phase` should be in the range [0, 1), and determines the
+  // stroke's overall animation progress at some arbitrary zero clock state, so
+  // that different strokes can be animated correctly relative to each other.
   //
   // This includes clearing or resetting any existing inputs, mesh data, and
   // updated region. This method must be called at least once after construction
@@ -133,10 +145,11 @@ class InProgressStroke {
   void FinishInputs();
 
   // Updates the stroke geometry up to the given duration since the start of the
-  // stroke. This will will consume any inputs queued up by calls to
-  // `EnqueueInputs()`, and cause brush animations (if any) to progress up to
-  // the specified time. Any stroke geometry resulting from previously-predicted
-  // input from before the previous call to this method will be cleared.
+  // stroke (relative to the same zero point as `StrokeInput::elapsed_time`).
+  // This will consume any inputs queued up by calls to `EnqueueInputs()`, and
+  // cause brush animations (if any) to progress up to the specified time. Any
+  // stroke geometry resulting from previously-predicted input from before the
+  // previous call to this method will be cleared.
   //
   // This method requires that:
   //   * `Start()` has been previously called to set the current `Brush`.
@@ -262,6 +275,20 @@ class InProgressStroke {
       RetainAttributes retain_attributes = RetainAttributes::kAll) const;
 
  private:
+  // TODO(b/294561921): Remove the `InProgressStrokeWrapper` forward
+  // declaration, this friend declaration, and `UpdateShapeInternal()` once
+  // `InProgressStrokeWrapper` is removed.
+  friend class native::InProgressStrokeWrapper;
+
+  // Updates stroke geometry like `UpdateShape()`. When
+  // `first_changed_index_offsets` is non-null, clears it and populates it with
+  // `StrokeShapeUpdate::first_index_offset` per coat (leaving it empty when no
+  // coat update runs).
+  absl::Status UpdateShapeInternal(
+      Duration32 current_elapsed_time,
+      absl::InlinedVector<std::optional<uint32_t>, 1>* absl_nullable
+          first_changed_index_offsets);
+
   // Validates that `real_inputs` and `predicted_inputs` have consistent
   // attributes with the `InProgressStroke`.
   absl::Status ValidateNewInputsAttributes(

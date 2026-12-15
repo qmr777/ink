@@ -14,53 +14,23 @@
 
 #include "ink/geometry/internal/outline_processing.h"
 
-#include <algorithm>
-#include <array>
 #include <cstdint>
 #include <vector>
 
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
+#include "fuzztest/fuzztest.h"
+#include "ink/geometry/fuzz_domains.h"
 #include "ink/geometry/internal/test_matchers.h"
 #include "ink/geometry/point.h"
 #include "ink/geometry/rect.h"
-#include "ink/geometry/segment.h"
 #include "ink/geometry/triangle.h"
 
 namespace ink::geometry_internal {
 namespace {
 
-using ::testing::ElementsAre;
-using ::testing::IsEmpty;
-using ::testing::SizeIs;
-using ::testing::UnorderedElementsAre;
-
 constexpr float kFloatTolerance = 1e-6f;
 constexpr auto FromTwoPoints = Rect::FromTwoPoints;
-
-// Helper function for test: returns true if the point is contained in any of
-// the triangles.
-bool ContainsPoint(const std::vector<Point>& points,
-                   const std::vector<std::array<uint32_t, 3>>& triangles,
-                   Point p) {
-  return std::any_of(triangles.begin(), triangles.end(),
-                     [&points, p](const std::array<uint32_t, 3>& tri) {
-                       return Triangle{points[tri[0]], points[tri[1]],
-                                       points[tri[2]]}
-                           .Contains(p);
-                     });
-}
-
-// Helper function for test: returns true if all of the indices in the triangles
-// are valid indices into the points array.
-bool HasValidIndices(const std::vector<Point>& points,
-                     const std::vector<std::array<uint32_t, 3>>& triangles) {
-  return std::all_of(triangles.begin(), triangles.end(),
-                     [&points](const std::array<uint32_t, 3>& tri) {
-                       return tri[0] < points.size() &&
-                              tri[1] < points.size() && tri[2] < points.size();
-                     });
-}
 
 TEST(ComputeOutlineTest, BasicTriangle) {
   //         C
@@ -496,239 +466,6 @@ TEST(IntersectionTests, RectAndPolygonWithHole) {
   EXPECT_TRUE(Intersects(outline, FromTwoPoints({-1, -1}, {15, 13})));
 }
 
-TEST(ComputeBoundaryLoopsTest, BasicTriangle) {
-  //         C
-  //        / \
-  //       /   \
-  //      A-----B
-  Point A{0, 0}, B{2, 0}, C{1, 1};
-
-  ShapeOutline outline({{{A, C, B}, -1}, {{A, B}, 1}});
-
-  std::vector<std::vector<Point>> loops = ComputeBoundaryLoops(outline);
-
-  EXPECT_THAT(loops, UnorderedElementsAre(
-                         IsCyclicPermutationOf(std::vector<Point>{A, B, C})));
-}
-
-TEST(ComputeBoundaryLoopsTest, SumTwoDiamonds) {
-  //         H     F
-  //        / \   / \
-  //       /   \ /   \
-  //      /     G     \
-  //     A             E
-  //      \     C     /
-  //       \   / \   /
-  //        \ /   \ /
-  //         B     D
-  Point A{-4, 0}, B{-1, -3}, C{0, -2}, D{1, -3}, E{4, 0}, F{1, 3}, G{0, 2},
-      H{-1, 3};
-
-  ShapeOutline outline({{{A, B, C, D, E}, 1}, {{A, H, G, F, E}, -1}});
-
-  std::vector<std::vector<Point>> loops = ComputeBoundaryLoops(outline);
-
-  EXPECT_THAT(loops, UnorderedElementsAre(IsCyclicPermutationOf(
-                         std::vector<Point>{A, B, C, D, E, F, G, H})));
-}
-
-TEST(ComputeBoundaryLoopsTest, PolygonWithHole) {
-  //         D-------------------C
-  //         |                   |
-  //         |      H-----I      |
-  //         |      |     |      |
-  //         |      |     |      |
-  //  F------E      G-----J      |
-  //  |                          |
-  //  |                          |
-  //  |                          |
-  //  A--------------------------B
-  Point A{0, 0}, B{14, 0}, C{14, 12}, D{4, 12}, E{4, 6}, F{0, 6};
-  Point G{7, 6}, H{7, 9}, I{10, 9}, J{10, 6};
-
-  ShapeOutline outline(
-      {{{A, B, C}, 1}, {{G, H, I}, 1}, {{A, F, E, D, C}, -1}, {{G, J, I}, -1}});
-
-  std::vector<std::vector<Point>> loops = ComputeBoundaryLoops(outline);
-
-  EXPECT_THAT(loops,
-              UnorderedElementsAre(
-                  IsCyclicPermutationOf(std::vector<Point>{A, B, C, D, E, F}),
-                  IsCyclicPermutationOf(std::vector<Point>{G, H, I, J})));
-}
-
-TEST(ComputeBoundaryLoopsTest, PolygonWithTwoHoles) {
-  //                  C
-  //                /   \
-  //               /     \
-  //              /       \
-  //             /         \
-  //            /  G     K  \
-  //           /  / \   / \  \
-  //          D  F   H J   L  B
-  //           \  \ /   \ /  /
-  //            \  E     I  /
-  //             \         /
-  //              \       /
-  //               \     /
-  //                \   /
-  //                  A
-  Point A{10, 0}, B{20, 10}, C{10, 20}, D{0, 10};
-  Point E{7, 8}, F{4, 10}, G{7, 12}, H{9, 10};
-  Point I{13, 8}, J{11, 10}, K{13, 12}, L{16, 10};
-
-  ShapeOutline outline({{{D, A, B}, 1},
-                        {{F, G, H}, 1},
-                        {{J, K, L}, 1},
-                        {{D, C, B}, -1},
-                        {{F, E, H}, -1},
-                        {{J, I, L}, -1}});
-
-  std::vector<std::vector<Point>> loops = ComputeBoundaryLoops(outline);
-
-  EXPECT_THAT(loops,
-              UnorderedElementsAre(
-                  IsCyclicPermutationOf(std::vector<Point>{A, B, C, D}),
-                  IsCyclicPermutationOf(std::vector<Point>{E, F, G, H}),
-                  IsCyclicPermutationOf(std::vector<Point>{I, J, K, L})));
-}
-
-TEST(ComputeBoundaryLoopsTest, PinchPoints) {
-  // H-------------------G
-  // |                   |
-  // |      C-----D      |
-  // |       \   /       |
-  // |        \ /        |
-  // A---------B---------F
-  Point A{-5, -2}, B{0, -2}, C{-2, 0}, D{2, 0}, F{5, -2}, G{5, 2}, H{-5, 2};
-  ShapeOutline shape({{{A, B}, 1},
-                      {{A, H, G}, -1},
-                      {{C, B}, -1},
-                      {{B, D}, -1},
-                      {{B, F, G}, 1},
-                      {{C, D}, 1}});
-
-  std::vector<std::vector<Point>> loops = ComputeBoundaryLoops(shape);
-  EXPECT_THAT(loops, UnorderedElementsAre(IsCyclicPermutationOf(
-                         std::vector<Point>{A, B, C, D, B, F, G, H})));
-}
-
-TEST(ComputeTriangulationTest, BasicQuad) {
-  //    D-----------C
-  //    |           |
-  //    |           |
-  //    |           |
-  //    A-----------B
-  Point A{0, 0}, B{2, 0}, C{2, 2}, D{0, 2};
-  ShapeOutline outline({{{A, B, C}, 1}, {{A, D, C}, -1}});
-
-  auto [points, triangles] = ComputeTriangulation(outline);
-  EXPECT_THAT(points, UnorderedElementsAre(A, B, C, D));
-  EXPECT_THAT(triangles, SizeIs(2));
-  EXPECT_TRUE(HasValidIndices(points, triangles));
-  EXPECT_TRUE(ContainsPoint(points, triangles, Point{1, 1}));
-  EXPECT_TRUE(ContainsPoint(points, triangles, Point{0.5f, 1.5f}));
-  EXPECT_FALSE(ContainsPoint(points, triangles, Point{3, 3}));
-  EXPECT_FALSE(ContainsPoint(points, triangles, Point{-1, 1}));
-}
-
-TEST(ComputeTriangulationTest, TriangleWithExtraCollinearVertex) {
-  //         C
-  //        / \
-  //       /   \
-  //      A--M--B
-  Point A{0, 0}, M{1, 0}, B{2, 0}, C{1, 2};
-  ShapeOutline outline({{{A, M, B}, 1}, {{A, C, B}, -1}});
-
-  auto [points, triangles] = ComputeTriangulation(outline);
-  EXPECT_THAT(points, UnorderedElementsAre(A, M, B, C));
-  EXPECT_THAT(triangles, SizeIs(2));
-  EXPECT_TRUE(HasValidIndices(points, triangles));
-  EXPECT_TRUE(ContainsPoint(points, triangles, Point{0.5f, 0.5f}));
-  EXPECT_TRUE(ContainsPoint(points, triangles, Point{1.5f, 0.5f}));
-  EXPECT_TRUE(ContainsPoint(points, triangles, Point{1.0f, 1.0f}));
-  EXPECT_FALSE(ContainsPoint(points, triangles, Point{0.5f, -0.5f}));
-  EXPECT_FALSE(ContainsPoint(points, triangles, Point{0.5f, 1.5f}));
-}
-
-TEST(ComputeTriangulationTest, SumTwoDiamonds) {
-  //         H     F
-  //        / \   / \
-  //       /   \ /   \
-  //      /     G     \
-  //     A             E
-  //      \     C     /
-  //       \   / \   /
-  //        \ /   \ /
-  //         B     D
-  Point A{-4, 0}, B{-1, -3}, C{0, -2}, D{1, -3}, E{4, 0}, F{1, 3}, G{0, 2},
-      H{-1, 3};
-  ShapeOutline outline({{{A, B, C, D, E}, 1}, {{A, H, G, F, E}, -1}});
-
-  auto [points, triangles] = ComputeTriangulation(outline);
-  EXPECT_THAT(points, UnorderedElementsAre(A, B, C, D, E, F, G, H));
-  EXPECT_THAT(triangles, SizeIs(6));
-  EXPECT_TRUE(HasValidIndices(points, triangles));
-  EXPECT_TRUE(ContainsPoint(points, triangles, Point{-2, 0}));
-  EXPECT_TRUE(ContainsPoint(points, triangles, Point{2, 0}));
-  EXPECT_TRUE(ContainsPoint(points, triangles, Point{0, 0}));
-  EXPECT_FALSE(ContainsPoint(points, triangles, Point{5, 5}));
-
-  // Inside concavities
-  EXPECT_FALSE(ContainsPoint(points, triangles, Point{0, -2.5f}));
-  EXPECT_FALSE(ContainsPoint(points, triangles, Point{0, 2.5f}));
-}
-
-TEST(ComputeTriangulationTest, DisjointTriangles) {
-  //         C           F
-  //        / \         / \
-  //       /   \       /   \
-  //      A-----B     D-----E
-  Point A{0, 0}, B{2, 0}, C{1, 2};
-  Point D{4, 0}, E{6, 0}, F{5, 2};
-  ShapeOutline outline(
-      {{{A, B}, 1}, {{D, E}, 1}, {{A, C, B}, -1}, {{D, F, E}, -1}});
-
-  auto [points, triangles] = ComputeTriangulation(outline);
-  EXPECT_THAT(points, UnorderedElementsAre(A, B, C, D, E, F));
-  EXPECT_THAT(triangles, SizeIs(2));
-  EXPECT_TRUE(HasValidIndices(points, triangles));
-  EXPECT_TRUE(ContainsPoint(points, triangles, Point{1, 1}));
-  EXPECT_TRUE(ContainsPoint(points, triangles, Point{5, 1}));
-  EXPECT_FALSE(ContainsPoint(points, triangles, Point{3, 1}));
-  EXPECT_FALSE(ContainsPoint(points, triangles, Point{1, 3}));
-  EXPECT_FALSE(ContainsPoint(points, triangles, Point{5, 3}));
-}
-
-TEST(ComputeTriangulationTest, PolygonWithHole) {
-  // TODO(b/521449017): `ComputeTriangulation` does not yet handle triangulating
-  // polygons with holes, and instead triangulates the outer polygon only.
-  //         D-------------------C
-  //         |                   |
-  //         |      H-----I      |
-  //         |      |     |      |
-  //         |      |     |      |
-  //  F------E      G-----J      |
-  //  |                          |
-  //  |                          |
-  //  |                          |
-  //  A--------------------------B
-  Point A{0, 0}, B{14, 0}, C{14, 12}, D{4, 12}, E{4, 6}, F{0, 6};
-  Point G{7, 6}, H{7, 9}, I{10, 9}, J{10, 6};
-  ShapeOutline outline(
-      {{{A, B, C}, 1}, {{G, H, I}, 1}, {{A, F, E, D, C}, -1}, {{G, J, I}, -1}});
-
-  auto [points, triangles] = ComputeTriangulation(outline);
-  EXPECT_THAT(points, UnorderedElementsAre(A, B, C, D, E, F));
-  EXPECT_THAT(triangles, SizeIs(4));
-  EXPECT_TRUE(HasValidIndices(points, triangles));
-  EXPECT_TRUE(ContainsPoint(points, triangles, Point{1, 1}));
-  EXPECT_TRUE(ContainsPoint(points, triangles, Point{5, 1}));
-  EXPECT_TRUE(ContainsPoint(points, triangles, Point{8, 1}));
-  // Point in the hole GHIJ
-  EXPECT_TRUE(ContainsPoint(points, triangles, Point{8, 8}));
-}
-
 TEST(ComputeSubtractionTests, SubtractDisjointTriangles) {
   //         C           F
   //        / \         / \
@@ -1075,85 +812,16 @@ TEST(ComputeSubtractionTests, CrossingsNearSliverTip) {
                                kFloatTolerance));
 }
 
-TEST(SubtractSegmentTests, DisjointSegment) {
-  //           F-----------E
-  //           |           |       B
-  //           |           |      /
-  //           |           |     /
-  //           |           |    A
-  //           C-----------D
-  Point A{5, -1}, B{6, 1}, C{-2, -2}, D{2, -2}, E{2, 2}, F{-2, 2};
-
-  Segment segment{A, B};
-  ShapeOutline quad({{{C, D, E}, 1}, {{C, F, E}, -1}});
-
-  std::vector<Segment> result = SubtractSegment(segment, quad);
-  EXPECT_THAT(result, ElementsAre(segment));
+// Checks that subtracting the outline of an arbitrary polygon (with finite
+// points) from a triangle does not crash.
+void SubtractPolygonFromTriangleDoesNotCrash(
+    const Triangle& triangle, const std::vector<Point>& polygon) {
+  ComputeSubtraction(ShapeOutline(triangle), ShapeOutline({polygon}));
 }
+FUZZ_TEST(ComputeSubtractionFuzzTest, SubtractPolygonFromTriangleDoesNotCrash)
+    .WithDomains(fuzztest::StructOf<Triangle>(FinitePoint(), FinitePoint(),
+                                              FinitePoint()),
+                 fuzztest::VectorOf(FinitePoint()));
 
-TEST(SubtractSegmentTests, PartiallyErasedSegment) {
-  //           F-----------E
-  //           |           |
-  //           |      B    |
-  //           |     /     |
-  //           |    /      |
-  //           C---/-------D
-  //              /
-  //             A
-  Point A{-1, -3}, B{1, 1}, C{-2, -2}, D{2, -2}, E{2, 2}, F{-2, 2};
-  Point X{-0.5, -2};  // Intersection of AB and CD
-
-  Segment segment{A, B};
-  ShapeOutline quad({{{C, D, E}, 1}, {{C, F, E}, -1}});
-
-  std::vector<Segment> result = SubtractSegment(segment, quad);
-  EXPECT_THAT(result, ElementsAre(Segment{A, X}));
-}
-
-TEST(SubtractSegmentTests, ErasedSegmentWithMultiplePieces) {
-  //         F-------------------E
-  //         |                   |
-  //         |      J-----K      |
-  //         |      |     |      |
-  //    B----|------|-----|------|-----A
-  //         |      |     |      |
-  //  H------G      I-----L      |
-  //  |                          |
-  //  |                          |
-  //  |                          |
-  //  C--------------------------D
-  Point A{16, 8}, B{0, 8};
-  Point C{0, 0}, D{14, 0}, E{14, 12}, F{4, 12}, G{4, 6}, H{0, 6};
-  Point I{7, 6}, J{7, 9}, K{10, 9}, L{10, 6};
-  Point X1{4, 8};   // Intersection of AB and FG
-  Point X2{7, 8};   // Intersection of AB and IJ
-  Point X3{10, 8};  // Intersection of AB and KL
-  Point X4{14, 8};  // Intersection of AB and ED
-
-  Segment segment{A, B};
-  ShapeOutline shape(
-      {{{C, D, E}, 1}, {{I, J, K}, 1}, {{C, H, G, F, E}, -1}, {{I, L, K}, -1}});
-
-  std::vector<Segment> result = SubtractSegment(segment, shape);
-
-  EXPECT_THAT(result,
-              ElementsAre(Segment{A, X4}, Segment{X3, X2}, Segment{X1, B}));
-}
-
-TEST(SubtractSegmentTests, FullyErasedSegment) {
-  //           F-----------E
-  //           |     B     |
-  //           |    /      |
-  //           |   /       |
-  //           |  A        |
-  //           C-----------D
-  Point A{-1, 1}, B{1, 1}, C{-2, -2}, D{2, -2}, E{2, 2}, F{-2, 2};
-
-  Segment segment{A, B};
-  ShapeOutline quad({{{C, D, E}, 1}, {{C, F, E}, -1}});
-
-  std::vector<Segment> result = SubtractSegment(segment, quad);
-  EXPECT_THAT(result, IsEmpty());
-}
 }  // namespace
 }  // namespace ink::geometry_internal

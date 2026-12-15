@@ -172,6 +172,57 @@ TEST(MeshTest, EncodeSingleVertexMesh) {
               IsOkAndHolds(ElementsAre(2.25f)));
 }
 
+TEST(MeshTest, EncodeAndDecodeUnpackedMeshWithTinyNonZeroRange) {
+  // Unpacked mesh whose 24-bit storage coding params would otherwise underflow
+  // or round into subnormals.
+  absl::StatusOr<Mesh> unpacked_mesh = Mesh::Create(
+      MeshFormat(), {{0.f, 1e-43f, 3.4089337e-38f}, {0.f, 0.f, 1e-40f}},
+      {0, 1, 2});
+  ASSERT_THAT(unpacked_mesh, IsOk());
+  CodedMesh coded_unpacked;
+  EncodeMesh(*unpacked_mesh, coded_unpacked);
+  EXPECT_THAT(DecodeMesh(coded_unpacked), IsOk());
+}
+
+TEST(MeshTest, EncodeAndDecodeUnpackedMeshWithRangeExceedingFloatMax) {
+  constexpr float kMax = std::numeric_limits<float>::max();
+  for (float min_coord : {-kMax, -1.2720288625773217e38f}) {
+    absl::StatusOr<Mesh> mesh = Mesh::Create(
+        MeshFormat(), {{min_coord, 0.f, kMax}, {min_coord, kMax, 0.f}},
+        {0, 1, 2});
+    ASSERT_THAT(mesh, IsOk());
+    CodedMesh coded_mesh;
+    EncodeMesh(*mesh, coded_mesh);
+    EXPECT_THAT(DecodeMesh(coded_mesh), IsOk());
+  }
+}
+
+TEST(MeshTest, EncodeAndDecodeUnpackedMeshNearFloatMaxWithoutDecodeOverflow) {
+  constexpr float kMax = std::numeric_limits<float>::max();
+  constexpr float kMin = 1.0737161829089452e38f;
+  absl::StatusOr<Mesh> mesh = Mesh::Create(
+      MeshFormat(), {{kMin, kMin, kMax}, {kMin, kMax, kMin}}, {0, 1, 2});
+  ASSERT_THAT(mesh, IsOk());
+  CodedMesh coded_mesh;
+  EncodeMesh(*mesh, coded_mesh);
+  EXPECT_THAT(DecodeMesh(coded_mesh), IsOk());
+}
+
+TEST(MeshTest, EncodeAndDecodePackedMeshWithTinyNonZeroRange) {
+  // Packed mesh whose 12-bit coding params would otherwise underflow to zero
+  // or exceed the 12-bit quantized range.
+  absl::StatusOr<MeshFormat> packed_format = MeshFormat::Create(
+      {{AttrType::kFloat2PackedInOneFloat, AttrId::kPosition}},
+      MeshFormat::IndexFormat::k16BitUnpacked16BitPacked);
+  ASSERT_THAT(packed_format, IsOk());
+  absl::StatusOr<Mesh> packed_mesh = Mesh::Create(
+      *packed_format, {{0.f, 1e-43f, 1e-43f}, {0.f, 0.f, 8.5e-42f}}, {0, 1, 2});
+  ASSERT_THAT(packed_mesh, IsOk());
+  CodedMesh coded_packed;
+  EncodeMesh(*packed_mesh, coded_packed);
+  EXPECT_THAT(DecodeMesh(coded_packed), IsOk());
+}
+
 TEST(MeshTest, EncodeAndDecodeMeshWithCustomFormat) {
   // Create a mesh format with custom, non-position attributes.
   absl::StatusOr<MeshFormat> format = MeshFormat::Create(
@@ -475,6 +526,24 @@ FUZZ_TEST(MeshTest, EncodePositionOnlyMeshRoundTrip)
           AttrId::kForwardDerivative},
          {AttrType::kFloat1PackedInOneUnsignedByte, AttrId::kForwardLabel}},
         MeshFormat::IndexFormat::k32BitUnpacked16BitPacked)));
+
+void EncodeUnpackedMeshRoundTripIsFinite(const std::vector<Point>& points) {
+  std::vector<float> xs;
+  std::vector<float> ys;
+  xs.reserve(points.size());
+  ys.reserve(points.size());
+  for (Point p : points) {
+    xs.push_back(p.x);
+    ys.push_back(p.y);
+  }
+  absl::StatusOr<Mesh> mesh = Mesh::Create(MeshFormat(), {xs, ys}, {});
+  ASSERT_THAT(mesh, IsOk());
+  CodedMesh coded_mesh;
+  EncodeMesh(*mesh, coded_mesh);
+  EXPECT_THAT(DecodeMesh(coded_mesh), IsOk());
+}
+FUZZ_TEST(MeshTest, EncodeUnpackedMeshRoundTripIsFinite)
+    .WithDomains(fuzztest::VectorOf(FinitePoint()).WithMaxSize(16));
 
 }  // namespace
 }  // namespace ink

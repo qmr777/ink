@@ -29,6 +29,7 @@
 #include "ink/brush/brush.h"
 #include "ink/brush/brush_paint.h"
 #include "ink/color/color.h"
+#include "ink/geometry/mesh.h"
 #include "ink/strokes/in_progress_stroke.h"
 #include "ink/strokes/stroke.h"
 
@@ -42,6 +43,7 @@ class MetalRenderer {
   // LINT.ThenChange(
   //   ../webgpu/StrokeShader.wgsl:max_texture_layers,
   //   ../webgpu/webgpu_renderer.h:max_texture_layers,
+  //   ../common/wgsl_shader_helpers.h:max_texture_layers,
   //   ../../brush/brush_paint.cc:max_texture_layers
   // )
 
@@ -52,7 +54,7 @@ class MetalRenderer {
   // Grouped into 16 byte chunks and padded to ensure 16 byte alignment, as
   // Metal copies uniform data in 16-byte increments.
   // LINT.IfChange(texture_layer)
-  struct ShaderTextureLayer {
+  struct alignas(16) ShaderTextureLayer {
     // =========================================================================
     // 16 bytes total
     // =========================================================================
@@ -87,10 +89,11 @@ class MetalRenderer {
     uint32_t padding1 = 0;                           // 4 bytes
     uint32_t padding2 = 0;                           // 4 bytes
   };
-  // LINT.ThenChange(../webgpu/StrokeShader.wgsl:texture_layer,
-  // ../webgpu/webgpu_renderer.h:texture_layer)
-
-  static_assert(sizeof(ShaderTextureLayer) % 16 == 0);
+  // LINT.ThenChange(
+  //   ../webgpu/StrokeShader.wgsl:texture_layer,
+  //   ../webgpu/webgpu_renderer.h:texture_layer,
+  //   ../common/wgsl_shader_helpers.h:texture_layer
+  // )
 
   // Uniforms passed to the vertex and fragment shaders.
   //
@@ -99,12 +102,14 @@ class MetalRenderer {
   // Grouped into 16 byte chunks and padded to ensure 16 byte alignment, as
   // Metal copies uniform data in 16-byte increments.
   // LINT.IfChange(uniforms)
-  struct Uniforms {
+  struct alignas(16) Uniforms {
     // =========================================================================
     // 16 byte multiples each
     // =========================================================================
-    simd_float4x4 object_to_canvas_transform;  // 64 bytes
-    simd_float4x4 projection_transform;        // 64 bytes
+    simd_float4x4 object_to_ndc_transform;  // 64 bytes
+    // Column-major upper-left 2x2 of the affine object-to-canvas transform:
+    // (m00, m01, m10, m11).
+    simd_float4 object_to_canvas_linear;  // 16 bytes
 
     // =========================================================================
     // 16 bytes each
@@ -177,9 +182,10 @@ class MetalRenderer {
     // =========================================================================
     // The current progress of the brush paint texture animation in [0, 1).
     float paint_animation_progress = 0.0f;  // 4 bytes
-    uint32_t padding0 = 0;                  // 4 bytes
-    uint32_t padding1 = 0;                  // 4 bytes
-    uint32_t padding2 = 0;                  // 4 bytes
+    // Unused in the Metal renderer; only used by the OpenGL renderer.
+    uint32_t unused_encode_output_as_srgb = 0;  // 4 bytes
+    uint32_t padding1 = 0;                      // 4 bytes
+    uint32_t padding2 = 0;                      // 4 bytes
 
     // =========================================================================
     // 16 byte multiples each
@@ -188,17 +194,19 @@ class MetalRenderer {
     ShaderTextureLayer layers[kMaxTextureLayers] = {};
     // LINT.ThenChange(:max_texture_layers)
   };
-  // LINT.ThenChange(../webgpu/StrokeShader.wgsl:uniforms,
-  // ../webgpu/webgpu_renderer.h:uniforms)
-
-  static_assert(sizeof(Uniforms) % 16 == 0);
+  // LINT.ThenChange(
+  //   ../webgpu/StrokeShader.wgsl:uniforms,
+  //   ../webgpu/webgpu_renderer.h:uniforms,
+  //   ../common/wgsl_shader_helpers.h:uniforms
+  // )
 
   // Creates a `MetalRenderer`.
   //
   // `color_pixel_format`: `MTLPixelFormat` cast to uint64_t.
   // `stencil_pixel_format`: `MTLPixelFormat` cast to uint64_t.
-  // `sample_count`: The number of samples used for multisampling. Set to
-  //   1 to enable shader-based anti-aliasing instead.
+  // `sample_count`: The number of samples used for multisampling, or
+  //   `std::nullopt` to enable shader-based anti-aliasing instead. Set to `1`
+  //   to disable both MSAA and shader-based anti-aliasing.
   // `texture_bitmap_store`: Optional opaque pointer to
   // `id<INKTextureImageSource>`.
   static absl::StatusOr<MetalRenderer> Create(
@@ -311,20 +319,11 @@ class MetalRenderer {
   // will not be rendered at all.
   bool request_shader_based_anti_aliasing_ = false;
 
-  // An invisible stroke used for clearing the stencil buffer.
-  //
-  // This is created once during initialization and reused for each render pass.
-  // It is designed to cover the entire viewport when drawn with identity MVP
-  // matrices, by taking advantage of the normalized coordinate space ranging
-  // from (0, 0) to (1, 1). To do this, a single input point is specified at the
-  // center of the viewport, with a brush size large enough to cover the entire
-  // viewport.
-  //
-  // A stroke is drawn rather than a simple quad to be able to use the same
-  // rendering pipeline as the one used for drawing actual strokes. This saves
-  // not only code complexity, but also improves performance as changing the
-  // render pipeline is more expensive than a simple draw call.
-  InProgressStroke clear_stencil_stroke_;
+  // A single invisible packed clip-space triangle used to clear the stencil
+  // buffer using the main stroke render pipeline without switching pipeline
+  // state. Its GPU buffers are uploaded once on first clear and cached on the
+  // `Mesh` for the lifetime of the renderer.
+  Mesh clear_stencil_mesh_;
 };
 
 }  // namespace ink::rendering

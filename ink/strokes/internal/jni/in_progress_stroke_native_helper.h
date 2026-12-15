@@ -19,7 +19,6 @@
 #include <cstdint>
 #include <vector>
 
-#include "absl/log/absl_check.h"
 #include "absl/status/status.h"
 #include "absl/types/span.h"
 #include "ink/brush/brush.h"
@@ -64,12 +63,27 @@ struct PartitionedCoatIndices {
   // non-overlapping partitions (the corresponding partitions of the vertex
   // buffer may overlap).
   std::vector<Partition> partitions;
+
+  // For each complete triangle in `converted_index_buffer`, stores the running
+  // maximum partition-local vertex index within that triangle's partition
+  // (`vertex_buffer_size - 1`) for O(1) rollback on incremental updates.
+  std::vector<uint16_t> max_partition_vertex_per_triangle;
+
+  // Parallel to `partitions`; stores the `index_data` position that supplied
+  // each partition's `vertex_buffer_offset` (0 for the default initial
+  // partition). If an incremental rewind discards that index, the partition is
+  // rebuilt so `vertex_buffer_offset` stays tied to a kept index.
+  std::vector<int> partition_vertex_offset_sources;
 };
 
-// Exposes the core of InProgressStrokeWrapper::UpdateCache(int coat_index)
-// for testing.
+// Exposes the core of InProgressStrokeWrapper::UpdateCache for testing. When
+// `unchanged_triangle_count` is positive, `cache` must hold the result of a
+// prior call whose input matched `index_data` on the first
+// `unchanged_triangle_count` complete triangles (`3 * unchanged_triangle_count`
+// indices); those cached triangles are reused instead of rebuilt.
 void UpdatePartitionedCoatIndices(absl::Span<const uint32_t> index_data,
-                                  PartitionedCoatIndices& cache);
+                                  PartitionedCoatIndices& cache,
+                                  int unchanged_triangle_count = 0);
 
 }  // namespace internal
 
@@ -109,7 +123,7 @@ class InProgressStrokeWrapper {
 
  private:
   void UpdateCaches();
-  void UpdateCache(int coat_index);
+  void UpdateCache(int coat_index, uint32_t unchanged_index_count);
 
   InProgressStroke in_progress_stroke_;
 
@@ -119,35 +133,6 @@ class InProgressStrokeWrapper {
   // buffers underlying multiple meshes.
   std::vector<internal::PartitionedCoatIndices> coat_buffer_partitions_;
 };
-
-// Creates a new heap-allocated `ink::jni::InProgressStrokeWrapper` containing
-// an empty `InProgressStroke` and returns a pointer to it as a int64_t,
-// suitable for wrapping in a Kotlin InProgressStroke.
-inline int64_t NewNativeInProgressStroke() {
-  return reinterpret_cast<int64_t>(new InProgressStrokeWrapper());
-}
-
-// Casts a Kotlin InProgressStroke.nativePointer to a mutable reference to a
-// C++ InProgressStrokeWrapper.
-inline InProgressStrokeWrapper& CastToMutableInProgressStrokeWrapper(
-    int64_t native_pointer) {
-  ABSL_CHECK_NE(native_pointer, 0);
-  return *reinterpret_cast<InProgressStrokeWrapper*>(native_pointer);
-}
-
-// Casts a Kotlin InProgressStroke.nativePointer to a const reference to a
-// C++ InProgressStrokeWrapper.
-inline const InProgressStrokeWrapper& CastToInProgressStrokeWrapper(
-    int64_t native_pointer) {
-  ABSL_CHECK_NE(native_pointer, 0);
-  return *reinterpret_cast<const InProgressStrokeWrapper*>(native_pointer);
-}
-
-// Frees a Kotlin InProgressStroke.nativePointer.
-inline void DeleteNativeInProgressStroke(int64_t native_pointer) {
-  ABSL_CHECK_NE(native_pointer, 0);
-  delete reinterpret_cast<InProgressStrokeWrapper*>(native_pointer);
-}
 
 }  // namespace ink::native
 
